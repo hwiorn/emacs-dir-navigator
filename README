@@ -1,0 +1,14 @@
+
+
+ECD(Emacs Change Directory)
+-> tree -d
+-> current directory
+-> child directory
+-> parent directory
+-> link(@)
+-> file count
+-> size
+
+1. List directories
+
+2. Select current directory
