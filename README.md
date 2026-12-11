@@ -6,6 +6,16 @@ Interactive directory navigator for **Emacs (Dired, Eshell, Evil & default keyma
 - **Author**: Tim Lee `<hwiorn@gmail.com>`
 - **Requirements**: GNU Emacs 29.1+, POSIX shell (`zsh`, `bash`, or `fish`); optional `zoxide` and `fzf`
 
+## Demo
+
+### Shell (`@` picker & `zoxide`) ↔ Emacs (`dir-navigator-mode` & Dired `@`)
+
+![emacs-dir-navigator interactive workflow demo](assets/demo.gif)
+
+### Emacs `dir-navigator-mode` & Dired `@` Jump
+
+![Emacs dir-navigator-mode with Evil NORMAL and Dired @ completing-read popup](assets/emacs-ui.png)
+
 ## Features
 
 - **Bidirectional `@` Bookmark Sync (`bookmark.el` ↔ Shared TSV)**
