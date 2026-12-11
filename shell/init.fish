@@ -94,6 +94,20 @@ if status is-interactive
         commandline -f repaint
     end
     bind \e@ _dir_navigator_fish_widget
+
+    # Rewrite leading `@name`, `@+`, `@+name`, `@-name` to `@ <rest>` on Enter
+    # cleanly without fish's unknown-command diagnostic (never touches mid-line @)
+    function _dir_navigator_fish_accept_line
+        set -l buf (commandline)
+        if string match -qr '^[[:space:]]*@[^[:space:]]' -- "$buf"
+            set -l rewritten (string replace -r '^([[:space:]]*)@([^[:space:]].*)$' '$1@ $2' -- "$buf")
+            commandline -r -- "$rewritten"
+        end
+        commandline -f execute
+    end
+    bind \r _dir_navigator_fish_accept_line
+    bind \n _dir_navigator_fish_accept_line
+
     complete -c @ -f -a '(dir-navigator names 2>/dev/null)'
     complete -c dn -f -a '(dir-navigator names 2>/dev/null)'
     complete -c ecd -f -a '(dir-navigator names 2>/dev/null)'
