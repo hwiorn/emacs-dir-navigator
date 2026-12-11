@@ -1,0 +1,117 @@
+# emacs-dir-navigator
+
+Interactive directory navigator for **Emacs (Dired, Eshell, Evil & default keymaps)** and **shell terminals (`zsh`, `bash`, `fish`)**, with bidirectional `@` bookmark synchronization to Emacs `bookmark.el` and `zoxide` frecency integration.
+
+- **Repository**: <https://github.com/hwiorn/emacs-dir-navigator>
+- **Author**: Tim Lee `<hwiorn@gmail.com>`
+- **Requirements**: GNU Emacs 29.1+, POSIX shell (`zsh`, `bash`, or `fish`); optional `zoxide` and `fzf`
+
+## Features
+
+- **Bidirectional `@` Bookmark Sync (`bookmark.el` ↔ Shared TSV)**
+  - Bookmarks created in either Emacs or your shell are stored in `${XDG_DATA_HOME:-~/.local/share}/dir-navigator/bookmarks.tsv` (4-column TSV: `name`, `path`, `updated_at`, `status`).
+  - Syncs bidirectionally with Emacs `bookmark.el` (`@<name>` prefix), automatically imports existing directory bookmarks from `bookmark-alist` (excluding regular file bookmarks), and uses LWW timestamps + soft-delete tombstones with atomic file replacement so deletions never resurrect.
+- **`zoxide` Frecency Integration (with Fallback)**
+  - Queries `zoxide query -l -s` and records directory visits from Dired, Eshell, and shell jumps via `zoxide add`.
+  - Gracefully falls back to a local `history.tsv` when `zoxide` is not installed.
+- **Non-Colliding `@` Interactive Shell UX (`zsh`, `bash`, `fish`)**
+  - `@` (interactive picker via `fzf` or numbered fallback), `@ <query>` (instant jump), `@ + [name]` (bookmark `PWD`), `@ - <name>` (remove bookmark).
+  - `ecd --emacs` / `ecd -e` launches the Emacs terminal UI (`emacs -nw`) to browse and `cd` your parent shell.
+  - Optional `Alt+@` widget inserts a selected directory path at the cursor without intercepting raw `@` typing—completely safe for `claude @file`, `ssh user@host`, and TUI apps.
+- **Emacs Dired, Eshell, & Dedicated Navigator Buffer (Emacs + Evil)**
+  - In Dired: `@` opens a `completing-read` jump popup (Vertico/Ivy/Helm/default compatible); `C-u @` bookmarks the current directory.
+  - `M-x dir-navigator`: dedicated `dir-navigator-mode` buffer showing current directory, parent, subdirectories (item count + size), and synced `@` bookmarks, supporting both **Evil normal state** (`j/k/h/l/RET/a/d/@/gr/q`) and **default Emacs** (`n/p/^/RET/a/d/@/g/q`).
+  - In Eshell: native `@` and `ecd` commands call `eshell/cd` directly.
+
+## Installation
+
+### 1. Clone the repository
+
+```sh
+git clone https://github.com/hwiorn/emacs-dir-navigator.git ~/.local/share/emacs-dir-navigator
+```
+
+### 2. Emacs setup
+
+```elisp
+(add-to-list 'load-path "~/.local/share/emacs-dir-navigator")
+(require 'dir-navigator)
+(dir-navigator-global-mode 1)
+```
+
+With `use-package`:
+
+```elisp
+(use-package dir-navigator
+  :load-path "~/.local/share/emacs-dir-navigator"
+  :config
+  (dir-navigator-global-mode 1))
+```
+
+### 3. Shell setup
+
+Add `bin/` to `PATH` and source the init script for your shell:
+
+**zsh (`~/.zshrc`)**
+```zsh
+export PATH="$HOME/.local/share/emacs-dir-navigator/bin:$PATH"
+source "$HOME/.local/share/emacs-dir-navigator/shell/init.zsh"
+```
+
+**bash (`~/.bashrc`)**
+```bash
+export PATH="$HOME/.local/share/emacs-dir-navigator/bin:$PATH"
+source "$HOME/.local/share/emacs-dir-navigator/shell/init.bash"
+```
+
+**fish (`~/.config/fish/config.fish`)**
+```fish
+fish_add_path "$HOME/.local/share/emacs-dir-navigator/bin"
+source "$HOME/.local/share/emacs-dir-navigator/shell/init.fish"
+```
+
+## Usage
+
+### Shell (`zsh` / `bash` / `fish`)
+
+| Command | Action |
+|---|---|
+| `@` | Open interactive picker (`fzf` or numbered fallback) and `cd` |
+| `@ <query>` | Jump to exact/partial `@` bookmark or `zoxide` match |
+| `@ + [name]` | Bookmark current directory (defaults to directory basename) |
+| `@ - <name>` | Remove bookmark (syncs tombstone to Emacs) |
+| `ecd` / `ecd @` | Same as `@` |
+| `ecd --emacs` | Open Emacs TUI (`dir-navigator-mode`) to select and `cd` |
+| `Alt+@` | Insert selected directory path at cursor |
+
+### Emacs
+
+| Context | Key / Command | Action |
+|---|---|---|
+| Dired | `@` | Jump via `completing-read` (`@` bookmarks + `zoxide`) |
+| Dired | `C-u @` | Add current Dired directory as `@` bookmark |
+| Global | `M-x dir-navigator` | Open `dir-navigator-mode` buffer |
+| `dir-navigator-mode` (Emacs) | `n` / `p` / `^` / `RET` / `o` / `a` / `d` / `@` / `g` / `q` | Navigate, open Dired, add/delete `@`, jump, refresh, quit |
+| `dir-navigator-mode` (Evil) | `j` / `k` / `h` / `l` / `RET` / `o` / `a` / `d` / `@` / `gr` / `q` | Same in Evil `normal` state |
+| Eshell | `@`, `@ <query>`, `@ + [name]`, `@ - <name>`, `ecd` | Native Eshell jump & bookmark commands |
+
+## Architecture
+
+- [dir-navigator.el](dir-navigator.el) — Entry point, Dired/Eshell commands, global minor mode
+- [dir-navigator-sync.el](dir-navigator-sync.el) — 4-column TSV ↔ `bookmark.el` LWW + tombstone sync
+- [dir-navigator-zoxide.el](dir-navigator-zoxide.el) — `zoxide` integration & fallback history
+- [dir-navigator-ui.el](dir-navigator-ui.el) — `dir-navigator-mode` buffer UI (Emacs & Evil keymaps)
+- [bin/dir-navigator](bin/dir-navigator) — POSIX CLI (`list`, `pick`, `resolve`, `add`, `rm`, `visit`, `tui`)
+- [shell/init.zsh](shell/init.zsh), [shell/init.bash](shell/init.bash), [shell/init.fish](shell/init.fish) — Shell wrappers & `Alt+@` widgets
+- [docs/requirements/dir-navigator.allium](docs/requirements/dir-navigator.allium) — Behavioral contract
+
+## Testing
+
+```sh
+make compile   # Byte-compile all Elisp modules with warnings as errors
+make test      # Run Emacs ERT suite + CLI/zsh/bash/fish/zoxide integration tests
+```
+
+## License
+
+MIT License — Copyright (c) 2026 Tim Lee `<hwiorn@gmail.com>`. See [LICENSE](LICENSE).

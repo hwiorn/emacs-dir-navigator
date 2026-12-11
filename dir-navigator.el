@@ -1,0 +1,231 @@
+;;; dir-navigator.el --- Directory navigator with @ bookmark sync & zoxide -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Tim Lee
+;; Author: Tim Lee <hwiorn@gmail.com>
+;; Version: 2.0.0
+;; URL: https://github.com/hwiorn/emacs-dir-navigator
+;; Package-Requires: ((emacs "29.1"))
+;; Keywords: files, convenience, tools, dired
+
+;;; Commentary:
+;; `dir-navigator' provides fast directory navigation across Dired, Eshell,
+;; terminal Emacs TUI, and external shells (zsh, bash, fish) with:
+;; - Bidirectional `@' bookmark sync with Emacs `bookmark.el'
+;; - `zoxide' frecency integration (with graceful local fallback)
+;; - Fast `completing-read' `@' jump in Dired + dedicated `dir-navigator-mode' UI
+;; - Both Evil normal-state and default Emacs keybindings
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'dired)
+(require 'subr-x)
+(require 'dir-navigator-sync)
+(require 'dir-navigator-zoxide)
+(require 'dir-navigator-ui)
+
+(declare-function eshell/cd "em-dirs" (&rest args))
+(declare-function evil-define-key* "evil" (state keymap key def &rest bindings))
+
+(defcustom dir-navigator-auto-record-dired t
+  "When non-nil, record visited Dired directories into `zoxide'/history."
+  :type 'boolean
+  :group 'dir-navigator)
+
+(defun dir-navigator-candidates ()
+  "Return merged, deduplicated jump candidates from `@' bookmarks and `zoxide'."
+  (let ((seen (make-hash-table :test #'equal))
+        (result nil))
+    (dolist (bm (dir-navigator-sync-active-bookmarks))
+      (let* ((name (plist-get bm :name))
+             (path (plist-get bm :path))
+             (label (concat dir-navigator-bookmark-prefix name)))
+        (unless (gethash path seen)
+          (puthash path t seen)
+          (push (list :source 'bookmark :name name :label label :path path :score nil)
+                result))))
+    (dolist (zx (dir-navigator-zoxide-list))
+      (let ((path (plist-get zx :path)))
+        (unless (gethash path seen)
+          (puthash path t seen)
+          (push (list :source (plist-get zx :source)
+                      :name nil
+                      :label path
+                      :path path
+                      :score (plist-get zx :score))
+                result))))
+    (nreverse result)))
+
+(defun dir-navigator--resolve-query (query candidates)
+  "Resolve QUERY against CANDIDATES; return matching path or nil."
+  (let ((norm (dir-navigator-sync-normalize-name query)))
+    (or (plist-get (cl-find-if
+                    (lambda (c)
+                      (and (eq (plist-get c :source) 'bookmark)
+                           (string= (plist-get c :name) norm)))
+                    candidates)
+                   :path)
+        (plist-get (cl-find-if
+                    (lambda (c)
+                      (string-match-p (regexp-quote norm) (plist-get c :label)))
+                    candidates)
+                   :path)
+        (plist-get (cl-find-if
+                    (lambda (c)
+                      (string-match-p (regexp-quote norm) (plist-get c :path)))
+                    candidates)
+                   :path))))
+
+(defun dir-navigator--prompt-candidate (&optional initial-input)
+  "Prompt user with `completing-read' over merged candidates and return path."
+  (let* ((candidates (dir-navigator-candidates))
+         (table (mapcar (lambda (c)
+                          (cons (plist-get c :label) (plist-get c :path)))
+                        candidates)))
+    (unless table
+      (user-error "No @ bookmarks or zoxide directories available"))
+    (let* ((completion-extra-properties
+            (list :annotation-function
+                  (lambda (cand)
+                    (let ((path (cdr (assoc cand table))))
+                      (if (and path (not (string= cand path)))
+                          (format "  %s" path)
+                        "")))))
+           (choice (completing-read "Jump (@): " table nil nil initial-input)))
+      (or (cdr (assoc choice table))
+          (dir-navigator--resolve-query choice candidates)
+          (and (file-directory-p choice) (dir-navigator-sync-normalize-path choice))))))
+
+;;;###autoload
+(defun dir-navigator (&optional dir)
+  "Open the dedicated `dir-navigator-mode' buffer for DIR."
+  (interactive)
+  (pop-to-buffer-same-window (dir-navigator-ui-open (or dir default-directory))))
+
+;;;###autoload
+(defun dir-navigator-jump (&optional query)
+  "Jump to a bookmarked or frecency-ranked directory in Dired.
+If QUERY is provided and resolves uniquely, jump immediately."
+  (interactive)
+  (let* ((candidates (dir-navigator-candidates))
+         (target (if (and (stringp query) (not (string-empty-p query)))
+                     (or (dir-navigator--resolve-query query candidates)
+                         (dir-navigator--prompt-candidate query))
+                   (dir-navigator--prompt-candidate))))
+    (unless (and target (file-directory-p target))
+      (user-error "Directory not found: %s" (or target query "")))
+    (dir-navigator-zoxide-add target)
+    (dired target)))
+
+;;;###autoload
+(defun dir-navigator-add-bookmark (&optional dir name)
+  "Add DIR (default `default-directory') as an `@' bookmark named NAME."
+  (interactive)
+  (let* ((target (dir-navigator-sync-normalize-path (or dir default-directory)))
+         (default-name (file-name-nondirectory target))
+         (bm-name (or name
+                      (read-string (format "Bookmark name for %s: " target)
+                                   default-name))))
+    (when (string-empty-p (string-trim bm-name))
+      (user-error "Bookmark name cannot be empty"))
+    (dir-navigator-sync-add bm-name target)
+    (dir-navigator-zoxide-add target)
+    (message "Bookmarked @%s -> %s" (dir-navigator-sync-normalize-name bm-name) target)))
+
+;;;###autoload
+(defun dir-navigator-remove-bookmark (&optional name)
+  "Remove `@' bookmark NAME (prompts if omitted)."
+  (interactive)
+  (let* ((active (dir-navigator-sync-active-bookmarks))
+         (names (mapcar (lambda (e) (plist-get e :name)) active))
+         (target (or name (completing-read "Remove @ bookmark: " names nil t))))
+    (dir-navigator-sync-remove target)
+    (message "Removed bookmark @%s" (dir-navigator-sync-normalize-name target))))
+
+;;;###autoload
+(defun dir-navigator-dired-at (arg)
+  "In Dired, jump via `@' bookmarks + zoxide.
+With prefix argument ARG (`C-u @'), bookmark the current Dired directory."
+  (interactive "P")
+  (if arg
+      (dir-navigator-add-bookmark (dired-current-directory))
+    (dir-navigator-jump)))
+
+;;;###autoload
+(defun dir-navigator-tui-select (output-file &optional start-dir)
+  "Open `dir-navigator-mode' in TUI selection mode and write result to OUTPUT-FILE."
+  (switch-to-buffer (dir-navigator-ui-open (or start-dir default-directory) output-file)))
+
+;;; --- Eshell Integration ---
+
+;;;###autoload
+(defun eshell/@ (&rest args)
+  "Eshell command `@' for directory bookmarks and zoxide jump.
+Usage:
+  @             interactive jump
+  @ <query>     jump to bookmark or zoxide match
+  @ + [name]    bookmark current directory
+  @ - <name>    remove bookmark"
+  (let ((cmd (car args))
+        (rest (cdr args)))
+    (cond
+     ((equal cmd "+")
+      (let* ((dir (dir-navigator-sync-normalize-path default-directory))
+             (name (or (car rest) (file-name-nondirectory dir))))
+        (dir-navigator-sync-add name dir)
+        (dir-navigator-zoxide-add dir)
+        (format "Bookmarked @%s -> %s" (dir-navigator-sync-normalize-name name) dir)))
+     ((equal cmd "-")
+      (unless (car rest)
+        (user-error "Usage: @ - <bookmark-name>"))
+      (dir-navigator-sync-remove (car rest))
+      (format "Removed @%s" (dir-navigator-sync-normalize-name (car rest))))
+     (t
+      (let* ((query (when args
+                      (string-join (mapcar (lambda (a) (format "%s" a)) args) " ")))
+             (candidates (dir-navigator-candidates))
+             (target (if query
+                         (or (dir-navigator--resolve-query query candidates)
+                             (dir-navigator--prompt-candidate query))
+                       (dir-navigator--prompt-candidate))))
+        (unless (and target (file-directory-p target))
+          (user-error "Directory not found: %s" (or target query "")))
+        (dir-navigator-zoxide-add target)
+        (eshell/cd target))))))
+
+;;;###autoload
+(defun eshell/ecd (&rest args)
+  "Eshell alias `ecd' delegating to `eshell/@' with ARGS."
+  (apply #'eshell/@ args))
+
+;;; --- Dired & Global Minor Mode ---
+
+(defun dir-navigator--on-dired-readin ()
+  "Record visited Dired directory into `zoxide' / fallback history."
+  (when (and dir-navigator-auto-record-dired (bound-and-true-p dired-directory))
+    (let ((dir (dired-current-directory)))
+      (when (and (stringp dir) (file-directory-p dir))
+        (dir-navigator-zoxide-add dir)))))
+
+(defun dir-navigator--setup-dired-key ()
+  "Bind `@' in `dired-mode-map' (and Evil normal state if loaded)."
+  (define-key dired-mode-map (kbd "@") #'dir-navigator-dired-at)
+  (when (fboundp 'evil-define-key*)
+    (evil-define-key* 'normal dired-mode-map "@" #'dir-navigator-dired-at)))
+
+;;;###autoload
+(define-minor-mode dir-navigator-global-mode
+  "Global minor mode enabling Dired `@' jump and automatic zoxide/bookmark sync."
+  :global t
+  :group 'dir-navigator
+  (if dir-navigator-global-mode
+      (progn
+        (dir-navigator--setup-dired-key)
+        (with-eval-after-load 'evil
+          (dir-navigator--setup-dired-key))
+        (add-hook 'dired-after-readin-hook #'dir-navigator--on-dired-readin)
+        (dir-navigator-sync-all))
+    (remove-hook 'dired-after-readin-hook #'dir-navigator--on-dired-readin)))
+
+(provide 'dir-navigator)
+;;; dir-navigator.el ends here

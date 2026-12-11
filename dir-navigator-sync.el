@@ -1,0 +1,232 @@
+;;; dir-navigator-sync.el --- TSV and Emacs bookmark.el sync -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Tim Lee
+;; Author: Tim Lee <hwiorn@gmail.com>
+;; URL: https://github.com/hwiorn/emacs-dir-navigator
+;; Package-Requires: ((emacs "29.1"))
+;; Keywords: files, convenience, tools
+
+;;; Commentary:
+;; Bidirectional bookmark synchronization between Emacs `bookmark.el' and
+;; the shared 4-column TSV file used by the shell CLI (`bin/dir-navigator').
+;; Uses Last-Write-Wins (LWW) timestamps with soft-delete tombstones and
+;; atomic file replacement to prevent resurrection or partial reads.
+
+;;; Code:
+
+(require 'bookmark)
+(require 'cl-lib)
+(require 'subr-x)
+
+(defgroup dir-navigator nil
+  "Interactive directory navigator with @ bookmark sync and zoxide integration."
+  :group 'dired
+  :prefix "dir-navigator-")
+
+(defun dir-navigator-sync--default-data-dir ()
+  "Return the XDG data directory for dir-navigator."
+  (expand-file-name
+   "dir-navigator"
+   (or (getenv "XDG_DATA_HOME")
+       (expand-file-name "~/.local/share"))))
+
+(defcustom dir-navigator-bookmarks-file
+  (expand-file-name "bookmarks.tsv" (dir-navigator-sync--default-data-dir))
+  "Path to the shared 4-column TSV bookmark store."
+  :type 'file
+  :group 'dir-navigator)
+
+(defcustom dir-navigator-bookmark-prefix "@"
+  "Prefix used when saving dir-navigator bookmarks into `bookmark.el'."
+  :type 'string
+  :group 'dir-navigator)
+
+(defun dir-navigator-sync-normalize-path (path)
+  "Normalize directory PATH by expanding and stripping trailing slash (except `/')."
+  (let ((expanded (expand-file-name path)))
+    (if (string= expanded "/")
+        "/"
+      (directory-file-name expanded))))
+
+(defun dir-navigator-sync-normalize-name (name)
+  "Strip any leading `dir-navigator-bookmark-prefix' from bookmark NAME."
+  (let ((trimmed (string-trim name)))
+    (if (and (not (string-empty-p dir-navigator-bookmark-prefix))
+             (string-prefix-p dir-navigator-bookmark-prefix trimmed))
+        (substring trimmed (length dir-navigator-bookmark-prefix))
+      trimmed)))
+
+(defun dir-navigator-sync-make-entry (name path updated-at status)
+  "Construct a bookmark entry plist from NAME, PATH, UPDATED-AT, and STATUS."
+  (list :name (dir-navigator-sync-normalize-name name)
+        :path (dir-navigator-sync-normalize-path path)
+        :updated-at (if (integerp updated-at) updated-at (truncate (float-time)))
+        :status (if (memq status '(active deleted)) status 'active)))
+
+(defun dir-navigator-sync-find-entry (name entries)
+  "Find entry matching normalized NAME in ENTRIES."
+  (let ((target (dir-navigator-sync-normalize-name name)))
+    (cl-find-if (lambda (e) (string= (plist-get e :name) target)) entries)))
+
+(defun dir-navigator-sync-read-tsv (&optional file)
+  "Read bookmark entries from TSV FILE (default `dir-navigator-bookmarks-file')."
+  (let ((path (or file dir-navigator-bookmarks-file))
+        (entries nil))
+    (when (file-readable-p path)
+      (with-temp-buffer
+        (insert-file-contents path)
+        (goto-char (point-min))
+        (while (not (eobp))
+          (let ((line (buffer-substring-no-properties
+                       (line-beginning-position) (line-end-position))))
+            (unless (or (string-empty-p (string-trim line))
+                        (string-prefix-p "#" line))
+              (let ((cols (split-string line "\t")))
+                (when (>= (length cols) 2)
+                  (let* ((name (nth 0 cols))
+                         (dir (nth 1 cols))
+                         (ts (if (nth 2 cols) (string-to-number (nth 2 cols)) 0))
+                         (st-str (or (nth 3 cols) "active"))
+                         (st (if (string= st-str "deleted") 'deleted 'active)))
+                    (unless (or (string-empty-p name) (string-empty-p dir))
+                      (push (dir-navigator-sync-make-entry name dir (truncate ts) st)
+                            entries)))))))
+          (forward-line 1))))
+    (nreverse entries)))
+
+(defun dir-navigator-sync-write-tsv (entries &optional file)
+  "Atomically write ENTRIES to TSV FILE using a same-directory temporary file."
+  (let* ((target (or file dir-navigator-bookmarks-file))
+         (dir (file-name-directory target))
+         (sorted (sort (copy-sequence entries)
+                       (lambda (a b)
+                         (string< (plist-get a :name) (plist-get b :name))))))
+    (make-directory dir t)
+    (let ((tmp (make-temp-file (expand-file-name ".bookmarks." dir) nil ".tmp")))
+      (condition-case err
+          (progn
+            (with-temp-file tmp
+              (dolist (e sorted)
+                (insert (format "%s\t%s\t%d\t%s\n"
+                                (plist-get e :name)
+                                (plist-get e :path)
+                                (plist-get e :updated-at)
+                                (symbol-name (plist-get e :status))))))
+            (rename-file tmp target t))
+        (error
+         (when (file-exists-p tmp)
+           (delete-file tmp))
+         (signal (car err) (cdr err)))))))
+
+(defun dir-navigator-sync-merge-entries (local remote)
+  "Merge LOCAL and REMOTE entry lists via LWW timestamp; ties favor `deleted'."
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (entry (append local remote))
+      (let* ((name (plist-get entry :name))
+             (existing (gethash name table)))
+        (cond
+         ((null existing)
+          (puthash name entry table))
+         ((> (plist-get entry :updated-at) (plist-get existing :updated-at))
+          (puthash name entry table))
+         ((and (= (plist-get entry :updated-at) (plist-get existing :updated-at))
+               (eq (plist-get entry :status) 'deleted))
+          (puthash name entry table)))))
+    (let (result)
+      (maphash (lambda (_k v) (push v result)) table)
+      (sort result (lambda (a b) (string< (plist-get a :name) (plist-get b :name)))))))
+
+(defun dir-navigator-sync--emacs-dir-bookmarks ()
+  "Extract directory bookmarks from `bookmark-alist' as entry plists.
+Non-directory (regular file) bookmarks are excluded."
+  (bookmark-maybe-load-default-file)
+  (let ((entries nil))
+    (dolist (bm bookmark-alist)
+      (let* ((raw-name (car bm))
+             (filename (bookmark-get-filename bm)))
+        (when (and (stringp raw-name)
+                   (stringp filename)
+                   (not (string-empty-p filename)))
+          (let ((expanded (expand-file-name filename)))
+            (when (or (file-directory-p expanded)
+                      (string-suffix-p "/" filename))
+              (push (dir-navigator-sync-make-entry raw-name expanded 0 'active)
+                    entries))))))
+    (nreverse entries)))
+
+(defun dir-navigator-sync--apply-to-bookmark-alist (entries)
+  "Apply merged ENTRIES to `bookmark-alist' for prefixed `@' bookmarks."
+  (bookmark-maybe-load-default-file)
+  (let ((changed nil))
+    (dolist (entry entries)
+      (let* ((name (plist-get entry :name))
+             (prefixed (concat dir-navigator-bookmark-prefix name))
+             (path (file-name-as-directory (plist-get entry :path)))
+             (status (plist-get entry :status))
+             (existing-prefixed (assoc prefixed bookmark-alist))
+             (existing-plain (assoc name bookmark-alist)))
+        (cond
+         ((eq status 'deleted)
+          (when existing-prefixed
+            (setq bookmark-alist (assoc-delete-all prefixed bookmark-alist))
+            (setq changed t)))
+         ((eq status 'active)
+          (unless (and existing-plain
+                       (not existing-prefixed)
+                       (equal (dir-navigator-sync-normalize-path
+                               (or (bookmark-get-filename existing-plain) ""))
+                              (plist-get entry :path)))
+            (let ((record (list (cons 'filename path)
+                                (cons 'front-context-string "")
+                                (cons 'rear-context-string "")
+                                (cons 'position 1))))
+              (unless (and existing-prefixed
+                           (equal (bookmark-get-filename existing-prefixed) path))
+                (setq bookmark-alist
+                      (cons (cons prefixed record)
+                            (assoc-delete-all prefixed bookmark-alist)))
+                (setq changed t))))))))
+    (when (and changed bookmark-save-flag)
+      (bookmark-save))
+    changed))
+
+(defun dir-navigator-sync-all ()
+  "Perform bidirectional sync between `bookmarks.tsv' and Emacs `bookmark.el'.
+Returns the merged list of all entries (including tombstones)."
+  (let* ((tsv-entries (dir-navigator-sync-read-tsv))
+         (emacs-entries (dir-navigator-sync--emacs-dir-bookmarks))
+         (merged (dir-navigator-sync-merge-entries emacs-entries tsv-entries)))
+    (dir-navigator-sync--apply-to-bookmark-alist merged)
+    (dir-navigator-sync-write-tsv merged)
+    merged))
+
+(defun dir-navigator-sync-active-bookmarks ()
+  "Sync and return only active bookmark entries."
+  (cl-remove-if-not (lambda (e) (eq (plist-get e :status) 'active))
+                    (dir-navigator-sync-all)))
+
+(defun dir-navigator-sync-add (name path &optional timestamp)
+  "Add or update bookmark NAME pointing to directory PATH at TIMESTAMP."
+  (let* ((ts (or timestamp (truncate (float-time))))
+         (entry (dir-navigator-sync-make-entry name path ts 'active))
+         (current (dir-navigator-sync-read-tsv))
+         (merged (dir-navigator-sync-merge-entries current (list entry))))
+    (dir-navigator-sync-write-tsv merged)
+    (dir-navigator-sync--apply-to-bookmark-alist merged)
+    entry))
+
+(defun dir-navigator-sync-remove (name &optional timestamp)
+  "Tombstone-delete bookmark NAME at TIMESTAMP and remove it from `bookmark-alist'."
+  (let* ((ts (or timestamp (truncate (float-time))))
+         (norm (dir-navigator-sync-normalize-name name))
+         (current (dir-navigator-sync-read-tsv))
+         (existing (dir-navigator-sync-find-entry norm current))
+         (old-path (if existing (plist-get existing :path) "/"))
+         (tombstone (dir-navigator-sync-make-entry norm old-path ts 'deleted))
+         (merged (dir-navigator-sync-merge-entries current (list tombstone))))
+    (dir-navigator-sync-write-tsv merged)
+    (dir-navigator-sync--apply-to-bookmark-alist merged)
+    tombstone))
+
+(provide 'dir-navigator-sync)
+;;; dir-navigator-sync.el ends here

@@ -1,0 +1,185 @@
+#!/bin/sh
+# Integration tests for bin/dir-navigator and zsh/bash/fish shell wrappers
+# Author: Tim Lee <hwiorn@gmail.com>
+set -eu
+
+REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+CLI="$REPO_ROOT/bin/dir-navigator"
+
+PASS=0
+FAIL=0
+
+assert_eq() {
+  desc="$1"
+  expected="$2"
+  actual="$3"
+  if [ "$expected" = "$actual" ]; then
+    printf "PASS: %s\n" "$desc"
+    PASS=$((PASS + 1))
+  else
+    printf "FAIL: %s\n  expected: [%s]\n  actual:   [%s]\n" "$desc" "$expected" "$actual" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+assert_contains() {
+  desc="$1"
+  needle="$2"
+  haystack="$3"
+  case "$haystack" in
+    *"$needle"*)
+      printf "PASS: %s\n" "$desc"
+      PASS=$((PASS + 1))
+      ;;
+    *)
+      printf "FAIL: %s\n  missing: [%s]\n  in:      [%s]\n" "$desc" "$needle" "$haystack" >&2
+      FAIL=$((FAIL + 1))
+      ;;
+  esac
+}
+
+assert_not_contains() {
+  desc="$1"
+  needle="$2"
+  haystack="$3"
+  case "$haystack" in
+    *"$needle"*)
+      printf "FAIL: %s\n  unexpected: [%s]\n  in:         [%s]\n" "$desc" "$needle" "$haystack" >&2
+      FAIL=$((FAIL + 1))
+      ;;
+    *)
+      printf "PASS: %s\n" "$desc"
+      PASS=$((PASS + 1))
+      ;;
+  esac
+}
+
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/dir-nav-cli-test.XXXXXX")"
+SANDBOX="$(CDPATH= cd -- "$SANDBOX" && pwd)"
+trap 'rm -rf "$SANDBOX"' EXIT
+
+DIR_WORK="$SANDBOX/work"
+DIR_DOCS="$SANDBOX/my docs"
+DIR_OTHER="$SANDBOX/other"
+mkdir -p "$DIR_WORK" "$DIR_DOCS" "$DIR_OTHER"
+
+export XDG_DATA_HOME="$SANDBOX/xdg"
+export DIR_NAVIGATOR_ZOXIDE_BIN="__disabled__"
+export DIR_NAVIGATOR_FZF_BIN="__disabled__"
+export PATH="$REPO_ROOT/bin:$PATH"
+
+# 1. CLI add / list / resolve / rm (tombstone)
+"$CLI" add work "$DIR_WORK" >/dev/null
+"$CLI" add docs "$DIR_DOCS" >/dev/null
+
+LIST_OUT="$("$CLI" list)"
+assert_contains "CLI list includes @work" "@work	$DIR_WORK" "$LIST_OUT"
+assert_contains "CLI list includes @docs with space" "@docs	$DIR_DOCS" "$LIST_OUT"
+
+RESOLVED_WORK="$("$CLI" resolve work)"
+assert_eq "CLI resolve exact bookmark" "$DIR_WORK" "$RESOLVED_WORK"
+
+RESOLVED_AT="$("$CLI" resolve @docs)"
+assert_eq "CLI resolve @-prefixed bookmark" "$DIR_DOCS" "$RESOLVED_AT"
+
+"$CLI" rm work >/dev/null
+LIST_AFTER_RM="$("$CLI" list)"
+assert_not_contains "CLI rm hides deleted bookmark from list" "@work" "$LIST_AFTER_RM"
+TSV_RAW="$(cat "$XDG_DATA_HOME/dir-navigator/bookmarks.tsv")"
+assert_contains "CLI rm writes deleted tombstone to TSV" "	deleted" "$TSV_RAW"
+
+# 2. Fallback picker (non-fzf) via stdin
+PICKED="$(printf '1\n' | "$CLI" pick)"
+assert_eq "CLI fallback picker selects entry 1" "$DIR_DOCS" "$PICKED"
+
+# 3. ZSH integration test
+if command -v zsh >/dev/null 2>&1; then
+  ZSH_PWD="$(zsh -fc "
+    export XDG_DATA_HOME='$XDG_DATA_HOME'
+    export DIR_NAVIGATOR_ZOXIDE_BIN='__disabled__'
+    export DIR_NAVIGATOR_FZF_BIN='__disabled__'
+    export PATH='$REPO_ROOT/bin':\$PATH
+    source '$REPO_ROOT/shell/init.zsh'
+    cd '$DIR_WORK'
+    @ + zwork >/dev/null
+    cd '$DIR_OTHER'
+    @ zwork
+    pwd
+  ")"
+  assert_eq "zsh: @ + and @ <name> changes directory" "$(cd "$DIR_WORK" && pwd -P)" "$(cd "$ZSH_PWD" && pwd -P)"
+
+  ZSH_SAFE="$(zsh -fc "
+    source '$REPO_ROOT/shell/init.zsh'
+    printf '%s' 'claude @README.md user@host'
+  ")"
+  assert_eq "zsh: mid-command @ is never intercepted" "claude @README.md user@host" "$ZSH_SAFE"
+fi
+
+# 4. BASH integration test
+if command -v bash >/dev/null 2>&1; then
+  BASH_PWD="$(bash -c "
+    export XDG_DATA_HOME='$XDG_DATA_HOME'
+    export DIR_NAVIGATOR_ZOXIDE_BIN='__disabled__'
+    export DIR_NAVIGATOR_FZF_BIN='__disabled__'
+    export PATH='$REPO_ROOT/bin':\$PATH
+    source '$REPO_ROOT/shell/init.bash'
+    cd '$DIR_OTHER'
+    ecd @zwork
+    pwd
+  ")"
+  assert_eq "bash: ecd @<name> changes directory" "$(cd "$DIR_WORK" && pwd -P)" "$(cd "$BASH_PWD" && pwd -P)"
+fi
+
+# 5. FISH integration test
+if command -v fish >/dev/null 2>&1; then
+  FISH_PWD="$(fish -c "
+    set -gx XDG_DATA_HOME '$XDG_DATA_HOME'
+    set -gx DIR_NAVIGATOR_ZOXIDE_BIN '__disabled__'
+    set -gx DIR_NAVIGATOR_FZF_BIN '__disabled__'
+    set -gx PATH '$REPO_ROOT/bin' \$PATH
+    source '$REPO_ROOT/shell/init.fish'
+    cd '$DIR_OTHER'
+    @ zwork
+    pwd
+  ")"
+  assert_eq "fish: @ <name> changes directory" "$(cd "$DIR_WORK" && pwd -P)" "$(cd "$FISH_PWD" && pwd -P)"
+fi
+
+# 6. Cross-tool Shell <-> Emacs bookmark.el sync test
+if command -v emacs >/dev/null 2>&1; then
+  EMACS_BM="$SANDBOX/emacs-bms"
+  emacs -Q --batch -L "$REPO_ROOT" \
+    --eval "(setq bookmark-default-file \"$EMACS_BM\" bookmark-alist nil bookmark-save-flag nil dir-navigator-bookmarks-file \"$XDG_DATA_HOME/dir-navigator/bookmarks.tsv\" dir-navigator-zoxide-executable nil)" \
+    --eval "(require 'dir-navigator)" \
+    --eval "(dir-navigator-sync-all)" \
+    --eval "(unless (assoc \"@zwork\" bookmark-alist) (error \"Missing @zwork in Emacs\"))" \
+    --eval "(dir-navigator-sync-add \"fromemacs\" \"$DIR_OTHER\" (+ (truncate (float-time)) 10))" \
+    --eval "(dir-navigator-sync-remove \"zwork\" (+ (truncate (float-time)) 20))"
+  assert_eq "Emacs batch synced @zwork, added @fromemacs, tombstoned @zwork" "0" "$?"
+
+  CLI_FROM_EMACS="$("$CLI" resolve fromemacs)"
+  assert_eq "CLI resolves bookmark added by Emacs" "$DIR_OTHER" "$CLI_FROM_EMACS"
+
+  CLI_AFTER_EMACS_RM="$("$CLI" list)"
+  assert_not_contains "CLI respects tombstone written by Emacs" "@zwork" "$CLI_AFTER_EMACS_RM"
+fi
+
+# 7. Real zoxide integration test (isolated _ZO_DATA_DIR)
+if command -v zoxide >/dev/null 2>&1; then
+  ZO_DIR="$SANDBOX/zoxide-db"
+  mkdir -p "$ZO_DIR"
+  ZO_TARGET="$SANDBOX/zoxide-project"
+  mkdir -p "$ZO_TARGET"
+  ZO_OUT="$(
+    _ZO_DATA_DIR="$ZO_DIR" DIR_NAVIGATOR_ZOXIDE_BIN="" "$CLI" visit "$ZO_TARGET"
+    _ZO_DATA_DIR="$ZO_DIR" DIR_NAVIGATOR_ZOXIDE_BIN="" "$CLI" list
+  )"
+  assert_contains "Real zoxide: visit & list surfaces directory" "$ZO_TARGET" "$ZO_OUT"
+  ZO_RESOLVED="$(
+    _ZO_DATA_DIR="$ZO_DIR" DIR_NAVIGATOR_ZOXIDE_BIN="" "$CLI" resolve zoxide-project
+  )"
+  assert_eq "Real zoxide: resolve finds visited directory" "$ZO_TARGET" "$ZO_RESOLVED"
+fi
+
+printf "\nSummary: %d passed, %d failed\n" "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

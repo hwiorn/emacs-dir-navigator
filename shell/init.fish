@@ -1,0 +1,79 @@
+# dir-navigator shell integration for fish
+# Author: Tim Lee <hwiorn@gmail.com>
+# URL: https://github.com/hwiorn/emacs-dir-navigator
+
+function @ --description "Jump to synced @ bookmark or zoxide directory"
+    set -l count (count $argv)
+    if test $count -eq 0
+        set -l target (dir-navigator pick)
+        or return 1
+        if test -n "$target"
+            cd -- "$target"
+            and dir-navigator visit "$PWD"
+        end
+        return $status
+    end
+
+    switch $argv[1]
+        case '+'
+            if test $count -ge 2
+                dir-navigator add "$argv[2]" "$PWD"
+            else
+                dir-navigator add "" "$PWD"
+            end
+        case '-'
+            if test $count -ge 2
+                dir-navigator rm "$argv[2]"
+            else
+                echo "Usage: @ - <name>" >&2
+                return 1
+            end
+        case '*'
+            set -l query (string join " " -- $argv)
+            set -l target (dir-navigator resolve "$query" 2>/dev/null)
+            if test $status -ne 0 -o -z "$target"
+                set target (dir-navigator pick "$query")
+                or return 1
+            end
+            if test -n "$target"
+                cd -- "$target"
+                and dir-navigator visit "$PWD"
+            end
+    end
+end
+
+function ecd --description "Emacs directory navigator (CLI or --emacs TUI)"
+    set -l count (count $argv)
+    if test $count -ge 1
+        switch $argv[1]
+            case '--emacs' '-e'
+                set -l start_dir "$PWD"
+                if test $count -ge 2
+                    set start_dir "$argv[2]"
+                end
+                set -l target (dir-navigator tui "$start_dir")
+                or return 1
+                if test -n "$target"
+                    cd -- "$target"
+                    and dir-navigator visit "$PWD"
+                end
+                return $status
+            case '@'
+                @ $argv[2..-1]
+                return $status
+        end
+    end
+    @ $argv
+end
+
+# Explicit Alt+@ widget (only in interactive fish)
+if status is-interactive
+    function _dir_navigator_fish_widget
+        set -l picked (dir-navigator pick)
+        if test -n "$picked"
+            commandline -i -- (string escape -- "$picked")
+        end
+        commandline -f repaint
+    end
+    bind \e@ _dir_navigator_fish_widget
+end

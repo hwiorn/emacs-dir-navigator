@@ -1,0 +1,80 @@
+-- Behavioral Contract: emacs-dir-navigator
+-- Author: Tim Lee <hwiorn@gmail.com>
+-- Repository: github.com/hwiorn/emacs-dir-navigator
+
+entity BookmarkEntry {
+  name: String          -- canonical bookmark name without leading '@'
+  path: Path            -- expanded directory path without trailing slash (except '/')
+  updated_at: Integer   -- UNIX epoch seconds (LWW clock)
+  status: Enum(active, deleted)
+}
+
+entity ZoxideEntry {
+  score: Float
+  path: Path
+}
+
+entity Candidate {
+  source: Enum(bookmark, zoxide, fallback)
+  label: String         -- '@name' for bookmark, path/basename for zoxide
+  path: Path
+  score: Float?
+}
+
+-- Shared TSV Store Invariants
+invariant tsv_schema {
+  -- File path defaults to $XDG_DATA_HOME/dir-navigator/bookmarks.tsv
+  -- or ~/.local/share/dir-navigator/bookmarks.tsv.
+  -- Each non-empty non-comment line has 4 tab-separated columns:
+  --   name <TAB> path <TAB> updated_at <TAB> status
+  -- Writes are atomic: write to temp file in same directory, then rename(2)/mv.
+}
+
+invariant lww_tombstone_merge {
+  -- When merging two BookmarkEntry maps (local vs remote/bookmark.el):
+  -- 1. If a name exists in only one side, keep it.
+  -- 2. If a name exists in both sides, keep the entry with strictly greater updated_at.
+  -- 3. On equal updated_at, 'deleted' wins over 'active' to prevent resurrection.
+  -- 4. Deleted entries remain in TSV as tombstones so stale Emacs bookmark-alist
+  --    cannot resurrect entries removed from shell CLI (or vice versa).
+}
+
+invariant emacs_bookmark_sync {
+  -- dir-navigator saves its bookmarks into Emacs bookmark.el with '@<name>' prefix.
+  -- Existing directory bookmarks in bookmark-alist (with or without '@') are imported
+  -- into active @ candidates; non-directory (file) bookmarks are never imported.
+  -- Deleting a bookmark in dir-navigator removes '@<name>' from bookmark-alist and
+  -- writes a 'deleted' tombstone to bookmarks.tsv.
+}
+
+invariant zoxide_integration {
+  -- When zoxide binary is available:
+  --   query: 'zoxide query -l -s' returns frecency-ranked directories.
+  --   record: directory visits (Dired readin, jump, CLI jump/add) invoke 'zoxide add <dir>'.
+  -- When zoxide binary is unavailable:
+  --   gracefully fall back to a local history TSV ($XDG_DATA_HOME/dir-navigator/history.tsv)
+  --   without raising user-facing errors.
+}
+
+invariant shell_non_collision {
+  -- Shell wrappers for zsh, bash, and fish expose:
+  --   @              -> interactive picker (fzf or fallback) -> cd
+  --   @ <query>      -> exact bookmark match or filtered jump -> cd
+  --   @ + [name]     -> bookmark current directory (default: basename)
+  --   @ - <name>     -> tombstone-delete bookmark
+  --   ecd [@|query]  -> lightweight CLI picker -> cd
+  --   ecd --emacs    -> Emacs TUI (emacsclient -t or emacs -nw) dir-navigator -> cd
+  --   Alt+@ widget   -> inserts selected directory path at cursor without hijacking raw '@' typing.
+  -- Mid-command '@' (e.g. 'claude @file', 'ssh user@host') and TUI app '@' are never intercepted.
+}
+
+invariant emacs_ui_and_keymaps {
+  -- Dired: '@' invokes completing-read jump over merged (bookmarks + zoxide) candidates;
+  --        C-u '@' adds current directory as an '@' bookmark.
+  -- Dedicated buffer (dir-navigator-mode): displays current dir, parent, subdirectories
+  --        with file count/size, and synced '@' bookmarks.
+  -- Keymaps: supports both Evil normal state (j/k/h/l/RET/a/d/@/g/q) and default Emacs
+  --        navigation (n/p/^/RET/a/d/@/g/q).
+  -- Internal terminals: Eshell exposes native '@' and 'ecd' commands calling eshell/cd;
+  --        vterm/eat/shell use the shell wrappers transparently.
+}
