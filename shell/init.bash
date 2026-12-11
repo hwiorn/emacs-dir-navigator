@@ -6,11 +6,11 @@ function @ {
   case "${1:-}" in
     +)
       shift
-      dir-navigator add "${1:-}" "$PWD"
+      dir-navigator add "$*" "$PWD"
       ;;
     -)
       shift
-      dir-navigator rm "${1:-}"
+      dir-navigator rm "$*"
       ;;
     "")
       local target
@@ -64,6 +64,7 @@ case "$-" in
 
     _dir_navigator_bash_complete() {
       local cur="${COMP_WORDS[COMP_CWORD]}"
+      local IFS=$'\n'
       local names
       names="$(dir-navigator names 2>/dev/null)"
       COMPREPLY=( $(compgen -W "$names" -- "$cur") )

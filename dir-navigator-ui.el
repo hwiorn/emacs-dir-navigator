@@ -21,7 +21,13 @@
 
 (declare-function dir-navigator-jump "dir-navigator" (&optional query))
 (declare-function dir-navigator--prompt-candidate "dir-navigator" (&optional initial-input))
+(declare-function dir-navigator--default-bookmark-name "dir-navigator" (path))
 (declare-function evil-set-initial-state "evil" (mode state))
+
+(defcustom dir-navigator-ui-max-stat-dirs 50
+  "Maximum subdirectories to compute file counts/sizes for before skipping stats."
+  :type 'integer
+  :group 'dir-navigator)
 (declare-function evil-define-key* "evil" (state keymap key def &rest bindings))
 
 (defvar-local dir-navigator-ui--current-dir nil
@@ -133,16 +139,18 @@ When called interactively or with CLEAR-CACHE, clears OS favorites cache."
     (dir-navigator-ui--insert-entry "." dir nil "current")
     (unless (string= dir parent)
       (dir-navigator-ui--insert-entry ".." parent nil "parent"))
-    (dolist (sub (sort subdirs #'string<))
-      (let* ((stats (dir-navigator-ui--dir-stats sub))
-             (meta (format "%d items, %s"
-                           (car stats)
-                           (dir-navigator-ui--format-size (cdr stats)))))
-        (dir-navigator-ui--insert-entry
-         (concat (file-name-nondirectory sub) "/")
-         (dir-navigator-sync-normalize-path sub)
-         nil
-         meta)))
+    (let ((compute-stats (<= (length subdirs) dir-navigator-ui-max-stat-dirs)))
+      (dolist (sub (sort subdirs #'string<))
+        (let* ((meta (when compute-stats
+                       (let ((stats (dir-navigator-ui--dir-stats sub)))
+                         (format "%d items, %s"
+                                 (car stats)
+                                 (dir-navigator-ui--format-size (cdr stats)))))))
+          (dir-navigator-ui--insert-entry
+           (concat (file-name-nondirectory sub) "/")
+           (dir-navigator-sync-normalize-path sub)
+           nil
+           meta))))
     (insert "\n[@ Bookmarks]\n")
     (if bookmarks
         (dolist (bm bookmarks)
@@ -209,11 +217,15 @@ When called interactively or with CLEAR-CACHE, clears OS favorites cache."
 
 (defun dir-navigator-ui--tui-finish (path)
   "Write PATH to TUI output file and close daemon frame or exit Emacs."
-  (with-temp-file dir-navigator-ui--tui-output-file
-    (insert path "\n"))
-  (if (daemonp)
-      (delete-frame)
-    (kill-emacs 0)))
+  (let ((out dir-navigator-ui--tui-output-file)
+        (buf (current-buffer)))
+    (with-temp-file out
+      (insert path "\n"))
+    (if (daemonp)
+        (progn
+          (kill-buffer buf)
+          (delete-frame))
+      (kill-emacs 0))))
 
 (defun dir-navigator-ui-select ()
   "Enter the selected directory; on `.' confirm in TUI mode or open Dired."
@@ -262,7 +274,7 @@ When called interactively or with CLEAR-CACHE, clears OS favorites cache."
   "Bookmark the selected (or current) directory as an `@' bookmark."
   (interactive)
   (let* ((path (or (dir-navigator-ui--line-path) dir-navigator-ui--current-dir))
-         (default-name (file-name-nondirectory (directory-file-name path)))
+         (default-name (dir-navigator--default-bookmark-name path))
          (name (read-string (format "Bookmark name for %s: " path) default-name)))
     (when (string-empty-p (string-trim name))
       (user-error "Bookmark name cannot be empty"))
@@ -286,13 +298,17 @@ When called interactively or with CLEAR-CACHE, clears OS favorites cache."
   (interactive)
   (if dir-navigator-ui--tui-output-file
       (if (daemonp)
-          (delete-frame)
+          (progn
+            (kill-buffer (current-buffer))
+            (delete-frame))
         (kill-emacs 0))
     (quit-window t)))
 
 (defun dir-navigator-ui-open (&optional dir tui-output-file)
   "Open `dir-navigator-mode' buffer for DIR (and optional TUI-OUTPUT-FILE)."
-  (let ((buf (get-buffer-create "*dir-navigator*"))
+  (let ((buf (if tui-output-file
+                 (generate-new-buffer "*dir-navigator-tui*")
+               (get-buffer-create "*dir-navigator*")))
         (target (dir-navigator-sync-normalize-path (or dir default-directory))))
     (with-current-buffer buf
       (dir-navigator-mode)

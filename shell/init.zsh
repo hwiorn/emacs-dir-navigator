@@ -6,11 +6,11 @@ function @ {
   case "${1:-}" in
     +)
       shift
-      dir-navigator add "${1:-}" "$PWD"
+      dir-navigator add "$*" "$PWD"
       ;;
     -)
       shift
-      dir-navigator rm "${1:-}"
+      dir-navigator rm "$*"
       ;;
     "")
       local target

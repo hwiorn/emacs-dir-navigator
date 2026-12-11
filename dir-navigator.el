@@ -27,6 +27,12 @@
 
 (declare-function eshell/cd "em-dirs" (&rest args))
 (declare-function evil-define-key* "evil" (state keymap key def &rest bindings))
+(declare-function evil-get-auxiliary-keymap "evil" (map state &optional create ignore-parent))
+
+(defun dir-navigator--default-bookmark-name (path)
+  "Return a non-empty default bookmark name for directory PATH."
+  (let ((base (file-name-nondirectory (directory-file-name (dir-navigator-sync-normalize-path path)))))
+    (if (string-empty-p base) "root" base)))
 
 (defcustom dir-navigator-auto-record-dired t
   "When non-nil, record visited Dired directories into `zoxide'/history."
@@ -133,7 +139,7 @@ If QUERY is provided and resolves uniquely, jump immediately."
   "Add DIR (default `default-directory') as an `@' bookmark named NAME."
   (interactive)
   (let* ((target (dir-navigator-sync-normalize-path (or dir default-directory)))
-         (default-name (file-name-nondirectory target))
+         (default-name (dir-navigator--default-bookmark-name target))
          (bm-name (or name
                       (read-string (format "Bookmark name for %s: " target)
                                    default-name))))
@@ -193,15 +199,18 @@ Usage:
     (cond
      ((equal cmd "+")
       (let* ((dir (dir-navigator-sync-normalize-path default-directory))
-             (name (or (car rest) (file-name-nondirectory dir))))
+             (name (if rest
+                       (string-join rest " ")
+                     (dir-navigator--default-bookmark-name dir))))
         (dir-navigator-sync-add name dir)
         (dir-navigator-zoxide-add dir)
         (format "Bookmarked @%s -> %s" (dir-navigator-sync-normalize-name name) dir)))
      ((equal cmd "-")
-      (unless (car rest)
+      (unless rest
         (user-error "Usage: @ - <bookmark-name>"))
-      (dir-navigator-sync-remove (car rest))
-      (format "Removed @%s" (dir-navigator-sync-normalize-name (car rest))))
+      (let ((name (string-join rest " ")))
+        (dir-navigator-sync-remove name)
+        (format "Removed @%s" (dir-navigator-sync-normalize-name name))))
      (t
       (let* ((query (when str-args (string-join str-args " ")))
              (candidates (dir-navigator-candidates))
@@ -236,6 +245,9 @@ Usage:
 (defvar dir-navigator--prev-dired-at-binding nil
   "Previous binding of `@' in `dired-mode-map' saved before overriding.")
 
+(defvar dir-navigator--prev-evil-dired-at-binding nil
+  "Previous Evil normal-state binding of `@' in `dired-mode-map'.")
+
 (defun dir-navigator--setup-dired-key ()
   "Bind `@' in `dired-mode-map' (and Evil normal state if loaded)."
   (let ((cur (lookup-key dired-mode-map (kbd "@"))))
@@ -243,13 +255,18 @@ Usage:
       (setq dir-navigator--prev-dired-at-binding cur)))
   (define-key dired-mode-map (kbd "@") #'dir-navigator-dired-at)
   (when (fboundp 'evil-define-key*)
+    (when (fboundp 'evil-get-auxiliary-keymap)
+      (let* ((aux (evil-get-auxiliary-keymap dired-mode-map 'normal nil t))
+             (ecur (and (keymapp aux) (lookup-key aux (kbd "@")))))
+        (unless (eq ecur #'dir-navigator-dired-at)
+          (setq dir-navigator--prev-evil-dired-at-binding ecur))))
     (evil-define-key* 'normal dired-mode-map "@" #'dir-navigator-dired-at)))
 
 (defun dir-navigator--teardown-dired-key ()
-  "Restore previous `@' binding in `dired-mode-map'."
+  "Restore previous `@' binding in `dired-mode-map' (and Evil normal state)."
   (define-key dired-mode-map (kbd "@") dir-navigator--prev-dired-at-binding)
   (when (fboundp 'evil-define-key*)
-    (evil-define-key* 'normal dired-mode-map "@" dir-navigator--prev-dired-at-binding)))
+    (evil-define-key* 'normal dired-mode-map "@" dir-navigator--prev-evil-dired-at-binding)))
 
 ;;;###autoload
 (define-minor-mode dir-navigator-global-mode

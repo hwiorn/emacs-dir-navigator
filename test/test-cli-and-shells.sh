@@ -253,5 +253,23 @@ if command -v zoxide >/dev/null 2>&1; then
   assert_eq "CLI resolve passes multi-word query tokens to zoxide" "$ZO_MULTI_DIR" "$ZO_MULTI_RES"
 fi
 
+# 13. Multi-word bookmark name with spaces in zsh/bash/fish (@ + / @ -)
+if command -v zsh >/dev/null 2>&1; then
+  ZSH_SPACE="$(zsh -fc "
+    export XDG_DATA_HOME='$XDG_DATA_HOME'
+    export DIR_NAVIGATOR_ZOXIDE_BIN='__disabled__'
+    export DIR_NAVIGATOR_FZF_BIN='__disabled__'
+    export DIR_NAVIGATOR_OS_FAVORITES='0'
+    export PATH='$REPO_ROOT/bin':\$PATH
+    source '$REPO_ROOT/shell/init.zsh'
+    cd '$DIR_WORK'
+    @ + my space proj >/dev/null
+    dir-navigator list --bookmarks
+    @ - my space proj >/dev/null
+  ")"
+  assert_contains "zsh: @ + preserves multi-word bookmark name" "@my space proj	$DIR_WORK" "$ZSH_SPACE"
+  assert_not_contains "zsh: @ - removes multi-word bookmark name" "@my space proj" "$("$CLI" list --bookmarks)"
+fi
+
 printf "\nSummary: %d passed, %d failed\n" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

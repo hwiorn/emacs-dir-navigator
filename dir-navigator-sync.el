@@ -247,15 +247,21 @@ Returns a list of pruned bookmark names."
   "Re-entrancy guard preventing advice recursion during sync.")
 
 (defun dir-navigator-sync--on-bookmark-delete (bookmark-name &rest _)
-  "Advice for `bookmark-delete': write tombstone when removing an `@' bookmark."
+  "Advice for `bookmark-delete': tombstone `@' or synced directory bookmarks."
   (when (and (not dir-navigator-sync--in-sync)
-             (stringp bookmark-name)
-             (not (string-empty-p dir-navigator-bookmark-prefix))
-             (string-prefix-p dir-navigator-bookmark-prefix bookmark-name))
-    (let ((dir-navigator-sync--in-sync t))
-      (dir-navigator-sync-remove bookmark-name))))
+             (stringp bookmark-name))
+    (let* ((prefixed-p (and (not (string-empty-p dir-navigator-bookmark-prefix))
+                            (string-prefix-p dir-navigator-bookmark-prefix bookmark-name)))
+           (norm (dir-navigator-sync-normalize-name bookmark-name))
+           (in-tsv (and (not prefixed-p)
+                        (let ((e (dir-navigator-sync-find-entry
+                                  norm (dir-navigator-sync-read-tsv))))
+                          (and e (eq (plist-get e :status) 'active))))))
+      (when (or prefixed-p in-tsv)
+        (let ((dir-navigator-sync--in-sync t))
+          (dir-navigator-sync-remove norm))))))
 
-(defun dir-navigator-sync--on-bookmark-set (name &rest _)
+(defun dir-navigator-sync--on-bookmark-set (_prompt name &rest _)
   "Advice for `bookmark-set-internal': sync newly saved directory bookmarks."
   (when (and (not dir-navigator-sync--in-sync)
              (stringp name))

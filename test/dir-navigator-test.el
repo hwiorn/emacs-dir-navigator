@@ -392,5 +392,64 @@
         (eshell/dn "dn-a")
         (should (equal (directory-file-name cd-target) (directory-file-name dir-a)))))))
 
+;;; --- 2nd Audit Regression Tests ---
+
+(ert-deftest dir-navigator-test-bookmark-set-advice-uses-second-arg ()
+  (dir-navigator-test--with-sandbox
+    (setq bookmark-alist
+          (list (cons "saved-dir" (list (cons 'filename (file-name-as-directory dir-a))))))
+    ;; Emacs bookmark-set-internal signature: (prompt name overwrite-or-push)
+    (dir-navigator-sync--on-bookmark-set "Set bookmark: " "saved-dir" nil)
+    (let ((entry (dir-navigator-sync-find-entry "saved-dir" (dir-navigator-sync-read-tsv))))
+      (should entry)
+      (should (equal (plist-get entry :path) (directory-file-name dir-a)))
+      (should (> (plist-get entry :updated-at) 0)))))
+
+(ert-deftest dir-navigator-test-delete-non-prefixed-dir-bookmark-tombstone ()
+  (dir-navigator-test--with-sandbox
+    (setq bookmark-alist
+          (list (cons "legacy-dir" (list (cons 'filename (file-name-as-directory dir-a))))))
+    (dir-navigator-sync-all)
+    (should (dir-navigator-sync-find-entry "legacy-dir" (dir-navigator-sync-active-bookmarks)))
+    ;; Delete the non-prefixed directory bookmark in Emacs
+    (setq bookmark-alist (assoc-delete-all "legacy-dir" bookmark-alist))
+    (dir-navigator-sync--on-bookmark-delete "legacy-dir")
+    (let ((entry (dir-navigator-sync-find-entry "legacy-dir" (dir-navigator-sync-read-tsv))))
+      (should entry)
+      (should (eq (plist-get entry :status) 'deleted)))
+    ;; Re-sync must not resurrect @legacy-dir
+    (dir-navigator-sync-all)
+    (should-not (assoc "@legacy-dir" bookmark-alist))))
+
+(ert-deftest dir-navigator-test-tui-uses-unique-buffer-per-session ()
+  (dir-navigator-test--with-sandbox
+    (let* ((out1 (expand-file-name "out1.txt" sandbox))
+           (out2 (expand-file-name "out2.txt" sandbox))
+           (buf1 (dir-navigator-ui-open dir-a out1))
+           (buf2 (dir-navigator-ui-open dir-b out2)))
+      (unwind-protect
+          (progn
+            (should-not (eq buf1 buf2))
+            (should (equal (buffer-local-value 'dir-navigator-ui--tui-output-file buf1) out1))
+            (should (equal (buffer-local-value 'dir-navigator-ui--tui-output-file buf2) out2)))
+        (when (buffer-live-p buf1) (kill-buffer buf1))
+        (when (buffer-live-p buf2) (kill-buffer buf2))))))
+
+(ert-deftest dir-navigator-test-root-default-bookmark-name ()
+  (should (equal (dir-navigator--default-bookmark-name "/") "root"))
+  (should (equal (dir-navigator--default-bookmark-name "/tmp/demo") "demo")))
+
+(ert-deftest dir-navigator-test-windows-file-url-decode ()
+  (should (equal (dir-navigator-os--decode-file-url "file:///C:/Users/Tim") "C:/Users/Tim"))
+  (should (equal (dir-navigator-os--decode-file-url "file:///D:/My%20Docs") "D:/My Docs")))
+
+(ert-deftest dir-navigator-test-eshell-at-multiword-bookmark-name ()
+  (dir-navigator-test--with-sandbox
+    (let ((default-directory (file-name-as-directory dir-a)))
+      (eshell/@ "+" "my" "cool" "dir")
+      (should (dir-navigator-sync-find-entry "my cool dir" (dir-navigator-sync-active-bookmarks)))
+      (eshell/@ "-" "my" "cool" "dir")
+      (should-not (dir-navigator-sync-find-entry "my cool dir" (dir-navigator-sync-active-bookmarks))))))
+
 (provide 'dir-navigator-test)
 ;;; dir-navigator-test.el ends here

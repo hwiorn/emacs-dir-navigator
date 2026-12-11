@@ -17,13 +17,13 @@ function @ --description "Jump to synced @ bookmark or zoxide directory"
     switch $argv[1]
         case '+'
             if test $count -ge 2
-                dir-navigator add "$argv[2]" "$PWD"
+                dir-navigator add (string join " " -- $argv[2..-1]) "$PWD"
             else
                 dir-navigator add "" "$PWD"
             end
         case '-'
             if test $count -ge 2
-                dir-navigator rm "$argv[2]"
+                dir-navigator rm (string join " " -- $argv[2..-1])
             else
                 echo "Usage: @ - <name>" >&2
                 return 1

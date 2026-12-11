@@ -161,11 +161,14 @@ url_decode_file_path() {
     *) return 1 ;;
   esac
   if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1]))' "$raw"
+    decoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1]))' "$raw")"
   else
-    # Pure POSIX fallback for common percent-encoding (%20 etc.)
-    printf '%b\n' "$(printf '%s' "$raw" | sed 's/%/\\x/g')"
+    decoded="$(printf '%b\n' "$(printf '%s' "$raw" | sed 's/%/\\x/g')")"
   fi
+  case "$decoded" in
+    /[A-Za-z]:/*) decoded="${decoded#/}" ;;
+  esac
+  printf '%s\n' "$decoded"
 }
 
 emit_kde_favorites() {

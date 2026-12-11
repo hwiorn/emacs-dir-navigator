@@ -48,7 +48,9 @@
                   raw))
            (decoded (decode-coding-string (url-unhex-string raw) 'utf-8)))
       (when (not (string-empty-p decoded))
-        (dir-navigator-sync-normalize-path decoded)))))
+        (if (string-match "\\`/\\([A-Za-z]:/.*\\)\\'" decoded)
+            (directory-file-name (match-string 1 decoded))
+          (dir-navigator-sync-normalize-path decoded))))))
 
 (defun dir-navigator-os--make-item (provider name path)
   "Create an OS favorite plist for PROVIDER, NAME, and PATH."
