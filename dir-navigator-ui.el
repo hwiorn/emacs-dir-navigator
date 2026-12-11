@@ -275,13 +275,14 @@ When called interactively or with CLEAR-CACHE, clears OS favorites cache."
   (interactive)
   (let* ((path (or (dir-navigator-ui--line-path) dir-navigator-ui--current-dir))
          (default-name (dir-navigator--default-bookmark-name path))
-         (name (read-string (format "Bookmark name for %s: " path) default-name)))
-    (when (string-empty-p (string-trim name))
+         (name (read-string (format "Bookmark name for %s: " path) default-name))
+         (norm (dir-navigator-sync-normalize-name name)))
+    (when (string-empty-p norm)
       (user-error "Bookmark name cannot be empty"))
-    (dir-navigator-sync-add name path)
+    (dir-navigator-sync-add norm path)
     (dir-navigator-zoxide-add path)
     (dir-navigator-ui-refresh)
-    (message "Bookmarked @%s -> %s" (dir-navigator-sync-normalize-name name) path)))
+    (message "Bookmarked @%s -> %s" norm path)))
 
 (defun dir-navigator-ui-delete-bookmark ()
   "Delete the `@' bookmark on the current line."

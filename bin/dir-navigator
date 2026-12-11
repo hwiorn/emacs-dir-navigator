@@ -90,7 +90,9 @@ tsv_upsert() {
   ensure_data_dir
   tmp="$(mktemp "$(dirname -- "$BOOKMARKS_FILE")/.bookmarks.XXXXXX")"
   if [ -f "$BOOKMARKS_FILE" ]; then
-    awk -F '\t' -v OFS='\t' -v name="$name" -v path="$path" -v ts="$ts" -v st="$status" '
+    DN_NAME="$name" DN_PATH="$path" DN_TS="$ts" DN_ST="$status" \
+    awk -F '\t' -v OFS='\t' '
+      BEGIN { name=ENVIRON["DN_NAME"]; path=ENVIRON["DN_PATH"]; ts=ENVIRON["DN_TS"]; st=ENVIRON["DN_ST"] }
       $1 == name { next }
       NF >= 2 && $1 !~ /^#/ {
         u = (NF >= 3 && $3 != "") ? $3 : 0
@@ -440,7 +442,8 @@ cmd_resolve() {
   query="$(normalize_name "$*")"
   # 1. Exact bookmark match
   if [ -f "$BOOKMARKS_FILE" ]; then
-    exact="$(awk -F '\t' -v q="$query" '
+    exact="$(DN_Q="$query" awk -F '\t' '
+      BEGIN { q=ENVIRON["DN_Q"] }
       NF >= 2 && $1 == q {
         st = (NF >= 4 && $4 != "") ? $4 : "active"
         if (st == "active") { print $2; exit }
@@ -451,10 +454,11 @@ cmd_resolve() {
       return 0
     fi
     # 2. Partial bookmark match
-    partial="$(awk -F '\t' -v q="$query" '
+    partial="$(DN_Q="$query" awk -F '\t' '
+      BEGIN { q=tolower(ENVIRON["DN_Q"]) }
       NF >= 2 {
         st = (NF >= 4 && $4 != "") ? $4 : "active"
-        if (st == "active" && index(tolower($1), tolower(q)) > 0) { print $2; exit }
+        if (st == "active" && index(tolower($1), q) > 0) { print $2; exit }
       }
     ' "$BOOKMARKS_FILE")"
     if [ -n "$partial" ]; then
@@ -464,8 +468,9 @@ cmd_resolve() {
   fi
   # 3. OS file manager favorites match
   if [ "${DIR_NAVIGATOR_OS_FAVORITES:-1}" != "0" ]; then
-    osmatch="$( ( cmd_os_favorites ) | awk -F '\t' -v q="$query" '
-      NF >= 2 && index(tolower($1), tolower(q)) > 0 { print $2; exit }
+    osmatch="$( ( cmd_os_favorites ) | DN_Q="$query" awk -F '\t' '
+      BEGIN { q=tolower(ENVIRON["DN_Q"]) }
+      NF >= 2 && index(tolower($1), q) > 0 { print $2; exit }
     ')"
     if [ -n "$osmatch" ]; then
       printf '%s\n' "$osmatch"

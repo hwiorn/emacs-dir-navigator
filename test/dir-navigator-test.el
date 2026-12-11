@@ -451,5 +451,25 @@
       (eshell/@ "-" "my" "cool" "dir")
       (should-not (dir-navigator-sync-find-entry "my cool dir" (dir-navigator-sync-active-bookmarks))))))
 
+;;; --- 3rd Audit Edge-Case Tests ---
+
+(ert-deftest dir-navigator-test-multiple-aliases-same-directory ()
+  (dir-navigator-test--with-sandbox
+    (dir-navigator-sync-add "work" dir-a 1000)
+    (dir-navigator-sync-add "api" dir-a 1001)
+    (dir-navigator-zoxide-add dir-a 1002)
+    (let* ((cands (dir-navigator-candidates))
+           (labels (mapcar (lambda (c) (plist-get c :label)) cands)))
+      (should (member "@work" labels))
+      (should (member "@api" labels))
+      ;; Zoxide duplicate for dir-a is still suppressed
+      (should (= (length cands) 2)))))
+
+(ert-deftest dir-navigator-test-reject-bare-at-and-empty-remove ()
+  (dir-navigator-test--with-sandbox
+    (should-error (dir-navigator-add-bookmark dir-a "@") :type 'user-error)
+    (should-error (dir-navigator-remove-bookmark) :type 'user-error)
+    (should (null (dir-navigator-sync-read-tsv)))))
+
 (provide 'dir-navigator-test)
 ;;; dir-navigator-test.el ends here
