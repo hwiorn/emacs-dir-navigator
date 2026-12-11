@@ -449,7 +449,12 @@
       (eshell/@ "+" "my" "cool" "dir")
       (should (dir-navigator-sync-find-entry "my cool dir" (dir-navigator-sync-active-bookmarks)))
       (eshell/@ "-" "my" "cool" "dir")
-      (should-not (dir-navigator-sync-find-entry "my cool dir" (dir-navigator-sync-active-bookmarks))))))
+      (should-not (dir-navigator-sync-find-entry "my cool dir" (dir-navigator-sync-active-bookmarks)))
+      ;; Compact form: @ +compact / @ -compact
+      (eshell/@ "+compact")
+      (should (dir-navigator-sync-find-entry "compact" (dir-navigator-sync-active-bookmarks)))
+      (eshell/@ "-compact")
+      (should-not (dir-navigator-sync-find-entry "compact" (dir-navigator-sync-active-bookmarks))))))
 
 ;;; --- 3rd Audit Edge-Case Tests ---
 

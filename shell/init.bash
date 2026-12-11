@@ -8,9 +8,27 @@ function @ {
       shift
       dir-navigator add "$*" "$PWD"
       ;;
+    +?*)
+      local first="${1#+}"
+      shift
+      if [ $# -gt 0 ]; then
+        dir-navigator add "$first $*" "$PWD"
+      else
+        dir-navigator add "$first" "$PWD"
+      fi
+      ;;
     -)
       shift
       dir-navigator rm "$*"
+      ;;
+    -?*)
+      local first="${1#-}"
+      shift
+      if [ $# -gt 0 ]; then
+        dir-navigator rm "$first $*"
+      else
+        dir-navigator rm "$first"
+      fi
       ;;
     "")
       local target

@@ -21,12 +21,26 @@ function @ --description "Jump to synced @ bookmark or zoxide directory"
             else
                 dir-navigator add "" "$PWD"
             end
+        case '+*'
+            set -l first (string sub -s 2 -- "$argv[1]")
+            if test $count -ge 2
+                dir-navigator add (string join " " -- "$first" $argv[2..-1]) "$PWD"
+            else
+                dir-navigator add "$first" "$PWD"
+            end
         case '-'
             if test $count -ge 2
                 dir-navigator rm (string join " " -- $argv[2..-1])
             else
                 echo "Usage: @ - <name>" >&2
                 return 1
+            end
+        case '-*'
+            set -l first (string sub -s 2 -- "$argv[1]")
+            if test $count -ge 2
+                dir-navigator rm (string join " " -- "$first" $argv[2..-1])
+            else
+                dir-navigator rm "$first"
             end
         case '*'
             set -l query (string join " " -- $argv)
@@ -83,4 +97,14 @@ if status is-interactive
     complete -c @ -f -a '(dir-navigator names 2>/dev/null)'
     complete -c dn -f -a '(dir-navigator names 2>/dev/null)'
     complete -c ecd -f -a '(dir-navigator names 2>/dev/null)'
+end
+
+# Support `@name`, `@+name`, `@-name` without space after `@` in fish
+function fish_command_not_found
+    if string match -qr '^@.+$' -- "$argv[1]"
+        set -l rest (string sub -s 2 -- "$argv[1]")
+        @ "$rest" $argv[2..-1]
+        return $status
+    end
+    __fish_default_command_not_found_handler $argv
 end

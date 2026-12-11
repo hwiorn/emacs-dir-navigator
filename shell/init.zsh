@@ -8,9 +8,27 @@ function @ {
       shift
       dir-navigator add "$*" "$PWD"
       ;;
+    +?*)
+      local first="${1#+}"
+      shift
+      if [ $# -gt 0 ]; then
+        dir-navigator add "$first $*" "$PWD"
+      else
+        dir-navigator add "$first" "$PWD"
+      fi
+      ;;
     -)
       shift
       dir-navigator rm "$*"
+      ;;
+    -?*)
+      local first="${1#-}"
+      shift
+      if [ $# -gt 0 ]; then
+        dir-navigator rm "$first $*"
+      else
+        dir-navigator rm "$first"
+      fi
       ;;
     "")
       local target
@@ -60,6 +78,16 @@ if [[ -o interactive ]]; then
   }
   zle -N _dir_navigator_zsh_widget
   bindkey '\e@' _dir_navigator_zsh_widget
+
+  # Rewrite leading `@name`, `@+name`, `@-name` into `@ name` on Enter
+  # (only at command position; never touches `claude @file` or `ssh user@host`)
+  _dir_navigator_zsh_accept_line() {
+    if [[ "$BUFFER" =~ '^[[:space:]]*@([^[:space:]].*)$' ]]; then
+      BUFFER="@ ${match[1]}"
+    fi
+    zle .accept-line
+  }
+  zle -N accept-line _dir_navigator_zsh_accept_line
 
   if (( $+functions[compdef] )); then
     _dir_navigator_complete() {

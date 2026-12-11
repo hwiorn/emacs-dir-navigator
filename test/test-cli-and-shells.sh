@@ -269,6 +269,58 @@ if command -v zsh >/dev/null 2>&1; then
   ")"
   assert_contains "zsh: @ + preserves multi-word bookmark name" "@my space proj	$DIR_WORK" "$ZSH_SPACE"
   assert_not_contains "zsh: @ - removes multi-word bookmark name" "@my space proj" "$("$CLI" list --bookmarks)"
+
+  ZSH_COMPACT="$(zsh -fc "
+    export XDG_DATA_HOME='$XDG_DATA_HOME'
+    export DIR_NAVIGATOR_ZOXIDE_BIN='__disabled__'
+    export DIR_NAVIGATOR_FZF_BIN='__disabled__'
+    export DIR_NAVIGATOR_OS_FAVORITES='0'
+    export PATH='$REPO_ROOT/bin':\$PATH
+    source '$REPO_ROOT/shell/init.zsh'
+    cd '$DIR_WORK'
+    @ +zcompact >/dev/null
+    dir-navigator list --bookmarks
+    @ -zcompact >/dev/null
+  ")"
+  assert_contains "zsh: @ +name compact add works" "@zcompact	$DIR_WORK" "$ZSH_COMPACT"
+  assert_not_contains "zsh: @ -name compact remove works" "@zcompact" "$("$CLI" list --bookmarks)"
+fi
+
+if command -v bash >/dev/null 2>&1; then
+  BASH_COMPACT="$(bash -c "
+    export XDG_DATA_HOME='$XDG_DATA_HOME'
+    export DIR_NAVIGATOR_ZOXIDE_BIN='__disabled__'
+    export DIR_NAVIGATOR_FZF_BIN='__disabled__'
+    export DIR_NAVIGATOR_OS_FAVORITES='0'
+    export PATH='$REPO_ROOT/bin':\$PATH
+    source '$REPO_ROOT/shell/init.bash'
+    cd '$DIR_WORK'
+    @ +bcompact >/dev/null
+    dir-navigator list --bookmarks
+    @ -bcompact >/dev/null
+  ")"
+  assert_contains "bash: @ +name compact add works" "@bcompact	$DIR_WORK" "$BASH_COMPACT"
+  assert_not_contains "bash: @ -name compact remove works" "@bcompact" "$("$CLI" list --bookmarks)"
+fi
+
+if command -v fish >/dev/null 2>&1; then
+  FISH_NO_SPACE="$(fish -c "
+    set -gx XDG_DATA_HOME '$XDG_DATA_HOME'
+    set -gx DIR_NAVIGATOR_ZOXIDE_BIN '__disabled__'
+    set -gx DIR_NAVIGATOR_FZF_BIN '__disabled__'
+    set -gx DIR_NAVIGATOR_OS_FAVORITES '0'
+    set -gx PATH '$REPO_ROOT/bin' \$PATH
+    source '$REPO_ROOT/shell/init.fish'
+    cd '$DIR_WORK'
+    @+fnospace >/dev/null 2>&1
+    cd '$DIR_OTHER'
+    @fnospace >/dev/null 2>&1
+    set -l jumped (pwd)
+    @-fnospace >/dev/null 2>&1
+    printf '%s\n' \"\$jumped\"
+  " 2>/dev/null | tail -n 1)"
+  assert_eq "fish: @+name / @name / @-name without space changes directory" "$(cd "$DIR_WORK" && pwd -P)" "$(cd "$FISH_NO_SPACE" && pwd -P)"
+  assert_not_contains "fish: @-name without space removes bookmark" "@fnospace" "$("$CLI" list --bookmarks)"
 fi
 
 printf "\nSummary: %d passed, %d failed\n" "$PASS" "$FAIL"

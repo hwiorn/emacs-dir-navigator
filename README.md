@@ -93,9 +93,9 @@ source "$HOME/.local/share/emacs-dir-navigator/shell/init.fish"
 | Command | Action |
 |---|---|
 | `@` | Open interactive picker (`fzf` or numbered fallback) and `cd` |
-| `@ <query>` | Jump to exact/partial `@` bookmark or `zoxide` match |
-| `@ + [name]` | Bookmark current directory (defaults to directory basename) |
-| `@ - <name>` | Remove bookmark (syncs tombstone to Emacs) |
+| `@ <query>` / `@<query>` (`zsh`/`fish`) | Jump to exact/partial `@` bookmark, OS favorite, or `zoxide` match |
+| `@ + [name]` / `@ +<name>` / `@+<name>` (`zsh`/`fish`) | Bookmark current directory (defaults to directory basename) |
+| `@ - <name>` / `@ -<name>` / `@-<name>` (`zsh`/`fish`) | Remove bookmark (syncs tombstone to Emacs) |
 | `dn` / `ecd` / `ecd @` | Same as `@` (`dn` avoids conflicts if you already alias `ecd`) |
 | `dn --emacs` / `ecd --emacs` | Open Emacs TUI (`emacsclient -t` / `emacs -nw`) to browse and `cd` |
 | `dir-navigator os-favorites` | Inspect auto-detected Finder/KDE/GTK/Explorer favorites |
