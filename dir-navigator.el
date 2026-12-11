@@ -154,6 +154,16 @@ If QUERY is provided and resolves uniquely, jump immediately."
     (message "Removed bookmark @%s" (dir-navigator-sync-normalize-name target))))
 
 ;;;###autoload
+(defun dir-navigator-prune-bookmarks ()
+  "Remove `@' bookmarks whose target directories no longer exist."
+  (interactive)
+  (let ((pruned (dir-navigator-sync-prune)))
+    (if pruned
+        (message "Pruned %d stale bookmark(s): %s"
+                 (length pruned) (string-join pruned ", "))
+      (message "No stale @ bookmarks found"))))
+
+;;;###autoload
 (defun dir-navigator-dired-at (arg)
   "In Dired, jump via `@' bookmarks + zoxide.
 With prefix argument ARG (`C-u @'), bookmark the current Dired directory."
@@ -177,8 +187,9 @@ Usage:
   @ <query>     jump to bookmark or zoxide match
   @ + [name]    bookmark current directory
   @ - <name>    remove bookmark"
-  (let ((cmd (car args))
-        (rest (cdr args)))
+  (let* ((str-args (mapcar (lambda (a) (format "%s" a)) args))
+         (cmd (car str-args))
+         (rest (cdr str-args)))
     (cond
      ((equal cmd "+")
       (let* ((dir (dir-navigator-sync-normalize-path default-directory))
@@ -192,8 +203,7 @@ Usage:
       (dir-navigator-sync-remove (car rest))
       (format "Removed @%s" (dir-navigator-sync-normalize-name (car rest))))
      (t
-      (let* ((query (when args
-                      (string-join (mapcar (lambda (a) (format "%s" a)) args) " ")))
+      (let* ((query (when str-args (string-join str-args " ")))
              (candidates (dir-navigator-candidates))
              (target (if query
                          (or (dir-navigator--resolve-query query candidates)
@@ -203,6 +213,11 @@ Usage:
           (user-error "Directory not found: %s" (or target query "")))
         (dir-navigator-zoxide-add target)
         (eshell/cd target))))))
+
+;;;###autoload
+(defun eshell/dn (&rest args)
+  "Eshell command `dn' delegating to `eshell/@' with ARGS."
+  (apply #'eshell/@ args))
 
 ;;;###autoload
 (defun eshell/ecd (&rest args)
@@ -218,11 +233,23 @@ Usage:
       (when (and (stringp dir) (file-directory-p dir))
         (dir-navigator-zoxide-add dir)))))
 
+(defvar dir-navigator--prev-dired-at-binding nil
+  "Previous binding of `@' in `dired-mode-map' saved before overriding.")
+
 (defun dir-navigator--setup-dired-key ()
   "Bind `@' in `dired-mode-map' (and Evil normal state if loaded)."
+  (let ((cur (lookup-key dired-mode-map (kbd "@"))))
+    (unless (eq cur #'dir-navigator-dired-at)
+      (setq dir-navigator--prev-dired-at-binding cur)))
   (define-key dired-mode-map (kbd "@") #'dir-navigator-dired-at)
   (when (fboundp 'evil-define-key*)
     (evil-define-key* 'normal dired-mode-map "@" #'dir-navigator-dired-at)))
+
+(defun dir-navigator--teardown-dired-key ()
+  "Restore previous `@' binding in `dired-mode-map'."
+  (define-key dired-mode-map (kbd "@") dir-navigator--prev-dired-at-binding)
+  (when (fboundp 'evil-define-key*)
+    (evil-define-key* 'normal dired-mode-map "@" dir-navigator--prev-dired-at-binding)))
 
 ;;;###autoload
 (define-minor-mode dir-navigator-global-mode
@@ -233,10 +260,16 @@ Usage:
       (progn
         (dir-navigator--setup-dired-key)
         (with-eval-after-load 'evil
-          (dir-navigator--setup-dired-key))
+          (when dir-navigator-global-mode
+            (dir-navigator--setup-dired-key)))
         (add-hook 'dired-after-readin-hook #'dir-navigator--on-dired-readin)
+        (advice-add 'bookmark-delete :after #'dir-navigator-sync--on-bookmark-delete)
+        (advice-add 'bookmark-set-internal :after #'dir-navigator-sync--on-bookmark-set)
         (dir-navigator-sync-all))
-    (remove-hook 'dired-after-readin-hook #'dir-navigator--on-dired-readin)))
+    (dir-navigator--teardown-dired-key)
+    (remove-hook 'dired-after-readin-hook #'dir-navigator--on-dired-readin)
+    (advice-remove 'bookmark-delete #'dir-navigator-sync--on-bookmark-delete)
+    (advice-remove 'bookmark-set-internal #'dir-navigator-sync--on-bookmark-set)))
 
 (provide 'dir-navigator)
 ;;; dir-navigator.el ends here

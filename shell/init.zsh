@@ -19,7 +19,7 @@ function @ {
       ;;
     *)
       local target
-      target="$(dir-navigator resolve "$*" 2>/dev/null || dir-navigator pick "$*")" || return 1
+      target="$(dir-navigator resolve "$@" 2>/dev/null || dir-navigator pick "$*")" || return 1
       [ -n "$target" ] && cd -- "$target" && dir-navigator visit "$PWD"
       ;;
   esac
@@ -60,4 +60,13 @@ if [[ -o interactive ]]; then
   }
   zle -N _dir_navigator_zsh_widget
   bindkey '\e@' _dir_navigator_zsh_widget
+
+  if (( $+functions[compdef] )); then
+    _dir_navigator_complete() {
+      local -a names
+      names=(${(f)"$(dir-navigator names 2>/dev/null)"})
+      compadd -a names
+    }
+    compdef _dir_navigator_complete @ dn ecd
+  fi
 fi

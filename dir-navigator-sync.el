@@ -49,8 +49,9 @@
       (directory-file-name expanded))))
 
 (defun dir-navigator-sync-normalize-name (name)
-  "Strip any leading `dir-navigator-bookmark-prefix' from bookmark NAME."
-  (let ((trimmed (string-trim name)))
+  "Sanitize control chars and strip leading `@' prefix from bookmark NAME."
+  (let* ((cleaned (replace-regexp-in-string "[\t\r\n]+" " " (format "%s" name)))
+         (trimmed (string-trim cleaned)))
     (if (and (not (string-empty-p dir-navigator-bookmark-prefix))
              (string-prefix-p dir-navigator-bookmark-prefix trimmed))
         (substring trimmed (length dir-navigator-bookmark-prefix))
@@ -227,6 +228,45 @@ Returns the merged list of all entries (including tombstones)."
     (dir-navigator-sync-write-tsv merged)
     (dir-navigator-sync--apply-to-bookmark-alist merged)
     tombstone))
+
+(defun dir-navigator-sync-prune (&optional timestamp)
+  "Tombstone active bookmarks whose directories no longer exist.
+Returns a list of pruned bookmark names."
+  (let* ((ts (or timestamp (truncate (float-time))))
+         (active (dir-navigator-sync-active-bookmarks))
+         (pruned nil))
+    (dolist (entry active)
+      (let ((name (plist-get entry :name))
+            (path (plist-get entry :path)))
+        (unless (file-directory-p path)
+          (dir-navigator-sync-remove name ts)
+          (push name pruned))))
+    (nreverse pruned)))
+
+(defvar dir-navigator-sync--in-sync nil
+  "Re-entrancy guard preventing advice recursion during sync.")
+
+(defun dir-navigator-sync--on-bookmark-delete (bookmark-name &rest _)
+  "Advice for `bookmark-delete': write tombstone when removing an `@' bookmark."
+  (when (and (not dir-navigator-sync--in-sync)
+             (stringp bookmark-name)
+             (not (string-empty-p dir-navigator-bookmark-prefix))
+             (string-prefix-p dir-navigator-bookmark-prefix bookmark-name))
+    (let ((dir-navigator-sync--in-sync t))
+      (dir-navigator-sync-remove bookmark-name))))
+
+(defun dir-navigator-sync--on-bookmark-set (name &rest _)
+  "Advice for `bookmark-set-internal': sync newly saved directory bookmarks."
+  (when (and (not dir-navigator-sync--in-sync)
+             (stringp name))
+    (let* ((bm (assoc name bookmark-alist))
+           (filename (and bm (bookmark-get-filename bm))))
+      (when (and (stringp filename)
+                 (not (string-empty-p filename))
+                 (or (file-directory-p (expand-file-name filename))
+                     (string-suffix-p "/" filename)))
+        (let ((dir-navigator-sync--in-sync t))
+          (dir-navigator-sync-add name (expand-file-name filename)))))))
 
 (provide 'dir-navigator-sync)
 ;;; dir-navigator-sync.el ends here

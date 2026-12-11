@@ -166,9 +166,10 @@
             (should (eq (lookup-key dir-navigator-mode-map (kbd "p")) #'dir-navigator-ui-prev))
             (should (eq (lookup-key dir-navigator-mode-map (kbd "^")) #'dir-navigator-ui-up))
             (should (eq (lookup-key dir-navigator-mode-map (kbd "RET")) #'dir-navigator-ui-select))
+            (should (eq (lookup-key dir-navigator-mode-map (kbd "c")) #'dir-navigator-ui-confirm))
             (should (eq (lookup-key dir-navigator-mode-map (kbd "a")) #'dir-navigator-ui-add-bookmark))
             (should (eq (lookup-key dir-navigator-mode-map (kbd "d")) #'dir-navigator-ui-delete-bookmark))
-            (should (eq (lookup-key dir-navigator-mode-map (kbd "@")) #'dir-navigator-jump))
+            (should (eq (lookup-key dir-navigator-mode-map (kbd "@")) #'dir-navigator-ui-jump))
             (should (eq (lookup-key dir-navigator-mode-map (kbd "q")) #'dir-navigator-ui-quit)))
         (when (buffer-live-p buf) (kill-buffer buf))))))
 
@@ -310,6 +311,86 @@
           (should os-cand)
           (should (equal (plist-get os-cand :path) (directory-file-name dir-c)))
           (should (equal (plist-get os-cand :label) "@kde:GammaOS")))))))
+
+;;; --- Regression & Hardening Tests (14-item audit) ---
+
+(ert-deftest dir-navigator-test-sanitize-tab-and-newline-in-name ()
+  (dir-navigator-test--with-sandbox
+    (dir-navigator-sync-add "bad\tname\nline" dir-a 1000)
+    (let ((loaded (dir-navigator-sync-read-tsv dir-navigator-bookmarks-file)))
+      (should (= (length loaded) 1))
+      (should (equal (plist-get (car loaded) :name) "bad name line")))))
+
+(ert-deftest dir-navigator-test-bookmark-delete-writes-tombstone ()
+  (dir-navigator-test--with-sandbox
+    (dir-navigator-sync-add "emdel" dir-a 1000)
+    (should (assoc "@emdel" bookmark-alist))
+    (dir-navigator-sync--on-bookmark-delete "@emdel")
+    (let ((entry (dir-navigator-sync-find-entry "emdel" (dir-navigator-sync-read-tsv))))
+      (should entry)
+      (should (eq (plist-get entry :status) 'deleted)))))
+
+(ert-deftest dir-navigator-test-prune-missing-directories ()
+  (dir-navigator-test--with-sandbox
+    (let ((ephemeral (expand-file-name "temp-gone" sandbox)))
+      (make-directory ephemeral t)
+      (dir-navigator-sync-add "keep" dir-a 1000)
+      (dir-navigator-sync-add "gone" ephemeral 1000)
+      (delete-directory ephemeral t)
+      (let ((pruned (dir-navigator-sync-prune 2000)))
+        (should (equal pruned '("gone")))
+        (should (dir-navigator-sync-find-entry "keep" (dir-navigator-sync-active-bookmarks)))
+        (should-not (dir-navigator-sync-find-entry "gone" (dir-navigator-sync-active-bookmarks)))))))
+
+(ert-deftest dir-navigator-test-os-favorites-cache-and-clear ()
+  (let ((calls 0)
+        (dir-navigator-os-cache-ttl 60))
+    (dir-navigator-os-clear-cache)
+    (cl-letf (((symbol-function 'dir-navigator-os--collect-favorites)
+               (lambda ()
+                 (setq calls (1+ calls))
+                 (list (list :provider 'finder :name "Cached" :path "/tmp")))))
+      (should (= (length (dir-navigator-os-favorites)) 1))
+      (should (= (length (dir-navigator-os-favorites)) 1))
+      (should (= calls 1))
+      (dir-navigator-os-clear-cache)
+      (should (= (length (dir-navigator-os-favorites)) 1))
+      (should (= calls 2)))))
+
+(ert-deftest dir-navigator-test-tui-browse-subdir-and-confirm ()
+  (dir-navigator-test--with-sandbox
+    (let* ((sub (expand-file-name "child" dir-a))
+           (out-file (expand-file-name "tui-out.txt" sandbox))
+           (killed nil))
+      (make-directory sub t)
+      (let ((buf (dir-navigator-ui-open dir-a out-file)))
+        (unwind-protect
+            (with-current-buffer buf
+              (cl-letf (((symbol-function 'kill-emacs) (lambda (&rest _) (setq killed t))))
+                ;; Selecting subdirectory navigates into it instead of exiting TUI
+                (goto-char (point-min))
+                (search-forward "child/")
+                (beginning-of-line)
+                (dir-navigator-ui-select)
+                (should-not killed)
+                (should (equal dir-navigator-ui--current-dir (directory-file-name sub)))
+                ;; Confirming ('c') writes path and finishes TUI
+                (dir-navigator-ui-confirm)
+                (should killed)
+                (should (equal (string-trim (with-temp-buffer
+                                              (insert-file-contents out-file)
+                                              (buffer-string)))
+                               (directory-file-name sub)))))
+          (when (buffer-live-p buf) (kill-buffer buf)))))))
+
+(ert-deftest dir-navigator-test-eshell-dn-alias ()
+  (dir-navigator-test--with-sandbox
+    (let ((default-directory (file-name-as-directory dir-a))
+          (cd-target nil))
+      (cl-letf (((symbol-function 'eshell/cd) (lambda (d) (setq cd-target d))))
+        (eshell/dn "+" "dn-a")
+        (eshell/dn "dn-a")
+        (should (equal (directory-file-name cd-target) (directory-file-name dir-a)))))))
 
 (provide 'dir-navigator-test)
 ;;; dir-navigator-test.el ends here

@@ -19,7 +19,7 @@ function @ {
       ;;
     *)
       local target
-      target="$(dir-navigator resolve "$*" 2>/dev/null || dir-navigator pick "$*")" || return 1
+      target="$(dir-navigator resolve "$@" 2>/dev/null || dir-navigator pick "$*")" || return 1
       [ -n "$target" ] && cd -- "$target" && dir-navigator visit "$PWD"
       ;;
   esac
@@ -61,5 +61,13 @@ case "$-" in
       fi
     }
     bind -x '"\e@": _dir_navigator_bash_widget' 2>/dev/null || true
+
+    _dir_navigator_bash_complete() {
+      local cur="${COMP_WORDS[COMP_CWORD]}"
+      local names
+      names="$(dir-navigator names 2>/dev/null)"
+      COMPREPLY=( $(compgen -W "$names" -- "$cur") )
+    }
+    complete -F _dir_navigator_bash_complete @ dn ecd 2>/dev/null || true
     ;;
 esac

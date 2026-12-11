@@ -20,6 +20,7 @@
 (require 'dir-navigator-os)
 
 (declare-function dir-navigator-jump "dir-navigator" (&optional query))
+(declare-function dir-navigator--prompt-candidate "dir-navigator" (&optional initial-input))
 (declare-function evil-set-initial-state "evil" (mode state))
 (declare-function evil-define-key* "evil" (state keymap key def &rest bindings))
 
@@ -35,10 +36,11 @@
     (define-key map (kbd "p") #'dir-navigator-ui-prev)
     (define-key map (kbd "^") #'dir-navigator-ui-up)
     (define-key map (kbd "RET") #'dir-navigator-ui-select)
+    (define-key map (kbd "c") #'dir-navigator-ui-confirm)
     (define-key map (kbd "o") #'dir-navigator-ui-open-dired)
     (define-key map (kbd "a") #'dir-navigator-ui-add-bookmark)
     (define-key map (kbd "d") #'dir-navigator-ui-delete-bookmark)
-    (define-key map (kbd "@") #'dir-navigator-jump)
+    (define-key map (kbd "@") #'dir-navigator-ui-jump)
     (define-key map (kbd "g") #'dir-navigator-ui-refresh)
     (define-key map (kbd "q") #'dir-navigator-ui-quit)
     map)
@@ -55,10 +57,11 @@
       "h" #'dir-navigator-ui-up
       "l" #'dir-navigator-ui-select
       (kbd "RET") #'dir-navigator-ui-select
+      "c" #'dir-navigator-ui-confirm
       "o" #'dir-navigator-ui-open-dired
       "a" #'dir-navigator-ui-add-bookmark
       "d" #'dir-navigator-ui-delete-bookmark
-      "@" #'dir-navigator-jump
+      "@" #'dir-navigator-ui-jump
       "gr" #'dir-navigator-ui-refresh
       "q" #'dir-navigator-ui-quit)))
 
@@ -103,9 +106,12 @@
      (list 'dir-navigator-path path
            'dir-navigator-bookmark bookmark-name))))
 
-(defun dir-navigator-ui-refresh ()
-  "Render the current directory, subdirectories, and synced `@' bookmarks."
-  (interactive)
+(defun dir-navigator-ui-refresh (&optional clear-cache)
+  "Render the current directory, subdirectories, and synced `@' bookmarks.
+When called interactively or with CLEAR-CACHE, clears OS favorites cache."
+  (interactive (list t))
+  (when clear-cache
+    (dir-navigator-os-clear-cache))
   (let* ((dir (dir-navigator-sync-normalize-path
                (or dir-navigator-ui--current-dir default-directory)))
          (parent (dir-navigator-sync-normalize-path
@@ -122,7 +128,7 @@
     (erase-buffer)
     (insert (format "Directory Navigator — %s\n" dir))
     (insert (make-string 72 ?-) "\n")
-    (insert "Keys: RET/l open | ^/h parent | a add @ | d del @ | @ jump | q quit\n\n")
+    (insert "Keys: RET/l enter | c confirm | ^/h parent | a add @ | d del @ | @ jump | q quit\n\n")
     (insert "[Navigation]\n")
     (dir-navigator-ui--insert-entry "." dir nil "current")
     (unless (string= dir parent)
@@ -201,22 +207,49 @@
     (setq dir-navigator-ui--current-dir parent)
     (dir-navigator-ui-refresh)))
 
+(defun dir-navigator-ui--tui-finish (path)
+  "Write PATH to TUI output file and close daemon frame or exit Emacs."
+  (with-temp-file dir-navigator-ui--tui-output-file
+    (insert path "\n"))
+  (if (daemonp)
+      (delete-frame)
+    (kill-emacs 0)))
+
 (defun dir-navigator-ui-select ()
-  "Enter the selected directory, or emit it in TUI selection mode."
+  "Enter the selected directory; on `.' confirm in TUI mode or open Dired."
   (interactive)
   (let ((path (dir-navigator-ui--line-path)))
     (unless path
       (user-error "No directory on current line"))
     (dir-navigator-zoxide-add path)
+    (if (string= path dir-navigator-ui--current-dir)
+        (if dir-navigator-ui--tui-output-file
+            (dir-navigator-ui--tui-finish path)
+          (dired path))
+      (setq dir-navigator-ui--current-dir path)
+      (dir-navigator-ui-refresh))))
+
+(defun dir-navigator-ui-confirm ()
+  "Confirm the selected (or current) directory for TUI cd or Dired."
+  (interactive)
+  (let ((path (or (dir-navigator-ui--line-path) dir-navigator-ui--current-dir)))
+    (unless path
+      (user-error "No directory selected"))
+    (dir-navigator-zoxide-add path)
     (if dir-navigator-ui--tui-output-file
-        (progn
-          (with-temp-file dir-navigator-ui--tui-output-file
-            (insert path "\n"))
-          (kill-emacs 0))
-      (if (string= path dir-navigator-ui--current-dir)
-          (dired path)
-        (setq dir-navigator-ui--current-dir path)
-        (dir-navigator-ui-refresh)))))
+        (dir-navigator-ui--tui-finish path)
+      (dired path))))
+
+(defun dir-navigator-ui-jump ()
+  "Jump via `@' candidates, staying inside TUI mode when active."
+  (interactive)
+  (if dir-navigator-ui--tui-output-file
+      (let ((target (dir-navigator--prompt-candidate)))
+        (when (and target (file-directory-p target))
+          (dir-navigator-zoxide-add target)
+          (setq dir-navigator-ui--current-dir target)
+          (dir-navigator-ui-refresh)))
+    (dir-navigator-jump)))
 
 (defun dir-navigator-ui-open-dired ()
   "Open the selected directory directly in Dired."
@@ -249,10 +282,12 @@
     (message "Removed bookmark @%s" name)))
 
 (defun dir-navigator-ui-quit ()
-  "Quit the `dir-navigator-mode' buffer (or exit Emacs in TUI mode)."
+  "Quit the `dir-navigator-mode' buffer (or close frame/exit in TUI mode)."
   (interactive)
   (if dir-navigator-ui--tui-output-file
-      (kill-emacs 0)
+      (if (daemonp)
+          (delete-frame)
+        (kill-emacs 0))
     (quit-window t)))
 
 (defun dir-navigator-ui-open (&optional dir tui-output-file)

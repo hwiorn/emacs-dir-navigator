@@ -215,5 +215,43 @@ assert_contains "CLI list auto-merges OS favorites" "@gtk:MyGTK	$DIR_GTK" "$LIST
 LIST_WITHOUT_OS="$(DIR_NAVIGATOR_OS_FAVORITES=0 "$CLI" list)"
 assert_not_contains "DIR_NAVIGATOR_OS_FAVORITES=0 disables OS favorites" "@gtk:MyGTK" "$LIST_WITHOUT_OS"
 
+# 9. Source filter flags (--bookmarks, --os, --zoxide) & names helper
+LIST_BM_ONLY="$(DIR_NAVIGATOR_OS_FAVORITES=1 "$CLI" list --bookmarks)"
+assert_contains "CLI list --bookmarks includes active bookmark" "@docs	$DIR_DOCS" "$LIST_BM_ONLY"
+assert_not_contains "CLI list --bookmarks excludes OS favorites" "@gtk:MyGTK" "$LIST_BM_ONLY"
+
+LIST_OS_ONLY="$(DIR_NAVIGATOR_OS_FAVORITES=1 "$CLI" list --os)"
+assert_contains "CLI list --os includes OS favorites" "@gtk:MyGTK	$DIR_GTK" "$LIST_OS_ONLY"
+assert_not_contains "CLI list --os excludes @ bookmarks" "@docs	$DIR_DOCS" "$LIST_OS_ONLY"
+
+NAMES_OUT="$("$CLI" names)"
+assert_contains "CLI names outputs bookmark names for completion" "docs" "$NAMES_OUT"
+
+# 10. Prune stale bookmarks pointing to deleted directories
+DIR_STALE="$SANDBOX/will-be-deleted"
+mkdir -p "$DIR_STALE"
+"$CLI" add stale "$DIR_STALE" >/dev/null
+rmdir "$DIR_STALE"
+PRUNE_OUT="$("$CLI" prune)"
+assert_contains "CLI prune reports pruned stale bookmark" "stale" "$PRUNE_OUT"
+LIST_AFTER_PRUNE="$("$CLI" list --bookmarks)"
+assert_not_contains "CLI prune removes stale bookmark from active list" "@stale" "$LIST_AFTER_PRUNE"
+
+# 11. Sanitize TAB in bookmark name
+"$CLI" add "tab	name" "$DIR_WORK" >/dev/null
+TAB_CLEAN="$("$CLI" list --bookmarks)"
+assert_contains "CLI sanitizes TAB in bookmark name" "@tab name	$DIR_WORK" "$TAB_CLEAN"
+
+# 12. Multi-word zoxide query tokenization
+if command -v zoxide >/dev/null 2>&1; then
+  ZO_MULTI_DIR="$SANDBOX/alpha-zone/beta-service"
+  mkdir -p "$ZO_MULTI_DIR"
+  ZO_MULTI_RES="$(
+    _ZO_DATA_DIR="$SANDBOX/zoxide-db" DIR_NAVIGATOR_ZOXIDE_BIN="" "$CLI" visit "$ZO_MULTI_DIR"
+    _ZO_DATA_DIR="$SANDBOX/zoxide-db" DIR_NAVIGATOR_ZOXIDE_BIN="" "$CLI" resolve alpha-zone beta-service
+  )"
+  assert_eq "CLI resolve passes multi-word query tokens to zoxide" "$ZO_MULTI_DIR" "$ZO_MULTI_RES"
+fi
+
 printf "\nSummary: %d passed, %d failed\n" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

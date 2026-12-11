@@ -27,11 +27,15 @@ resolve_bin() {
 }
 
 normalize_name() {
-  raw="$1"
+  raw="$(printf '%s' "$1" | tr '\t\r\n' '   ' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
   case "$raw" in
     @*) printf '%s\n' "${raw#@}" ;;
     *) printf '%s\n' "$raw" ;;
   esac
+}
+
+elisp_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
 normalize_path() {
@@ -228,7 +232,7 @@ emit_finder_favorites() {
   [ "$(uname -s 2>/dev/null || true)" = "Darwin" ] || return 0
   found=0
   if command -v mysides >/dev/null 2>&1; then
-    mysides list 2>/dev/null | while IFS= read -r line; do
+    ms_out="$(mysides list 2>/dev/null | while IFS= read -r line; do
       case "$line" in
         *" -> file://"*)
           name="${line%% -> file://*}"
@@ -240,14 +244,17 @@ emit_finder_favorites() {
           printf '@finder:%s\t%s\n' "$name" "$path"
           ;;
       esac
-    done
-    return 0
+    done)"
+    if [ -n "$ms_out" ]; then
+      printf '%s\n' "$ms_out"
+      return 0
+    fi
   fi
   base="$HOME/Library/Application Support/com.apple.sharedfilelist"
   for ext in sfl4 sfl3 sfl2; do
     sfl="$base/com.apple.LSSharedFileList.FavoriteItems.$ext"
     if [ -r "$sfl" ] && command -v python3 >/dev/null 2>&1; then
-      python3 - "$sfl" <<'PYEOF'
+      sfl_out="$(python3 - "$sfl" <<'PYEOF'
 import os, plistlib, re, sys
 try:
     data = plistlib.load(open(sys.argv[1], "rb"))
@@ -256,14 +263,21 @@ except Exception:
 seen = set()
 for o in data.get("$objects", []):
     if isinstance(o, bytes):
-        for m in re.findall(rb"(?:/[A-Za-z0-9._ -]+)+", o):
-            p = m.decode("utf-8", "ignore").rstrip("/") or "/"
+        for m in re.findall(rb"(?:/[^\x00-\x1f/]+)+", o):
+            try:
+                p = m.decode("utf-8").rstrip("/") or "/"
+            except UnicodeDecodeError:
+                continue
             if p.startswith(("/Users/", "/Volumes/", "/Applications")) and os.path.isdir(p) and p not in seen:
                 seen.add(p)
                 print(f"@finder:{os.path.basename(p) or p}\t{p}")
 PYEOF
-      found=1
-      break
+)"
+      if [ -n "$sfl_out" ]; then
+        printf '%s\n' "$sfl_out"
+        found=1
+        break
+      fi
     fi
   done
   if [ "$found" -eq 0 ]; then
@@ -333,37 +347,86 @@ cmd_os_favorites() {
 }
 
 cmd_list() {
+  filter="${1:-all}"
+  case "$filter" in
+    all|"") filter="all" ;;
+    --bookmarks) filter="bookmarks" ;;
+    --os) filter="os" ;;
+    --zoxide) filter="zoxide" ;;
+    *)
+      printf 'Usage: dir-navigator list [--bookmarks|--os|--zoxide]\n' >&2
+      return 1
+      ;;
+  esac
   ensure_data_dir
   seen_file="$(mktemp "${TMPDIR:-/tmp}/.dirnav-seen.XXXXXX")"
   trap 'rm -f "$seen_file"' EXIT HUP INT TERM
+  if [ "$filter" = "all" ] || [ "$filter" = "bookmarks" ]; then
+    if [ -f "$BOOKMARKS_FILE" ]; then
+      awk -F '\t' '
+        NF >= 2 && $1 !~ /^#/ {
+          st = (NF >= 4 && $4 != "") ? $4 : "active"
+          if (st == "active") printf "@%s\t%s\n", $1, $2
+        }
+      ' "$BOOKMARKS_FILE" | while IFS='	' read -r label path; do
+        printf '%s\t%s\n' "$label" "$path"
+        printf '%s\n' "$path" >>"$seen_file"
+      done
+    fi
+  fi
+  if [ "$filter" = "all" ] || [ "$filter" = "os" ]; then
+    if [ "${DIR_NAVIGATOR_OS_FAVORITES:-1}" != "0" ]; then
+      ( cmd_os_favorites ) | while IFS='	' read -r label path; do
+        [ -n "$path" ] || continue
+        if ! grep -Fqx -- "$path" "$seen_file" 2>/dev/null; then
+          printf '%s\t%s\n' "$label" "$path"
+          printf '%s\n' "$path" >>"$seen_file"
+        fi
+      done
+    fi
+  fi
+  if [ "$filter" = "all" ] || [ "$filter" = "zoxide" ]; then
+    list_zoxide_or_fallback | while IFS= read -r zpath; do
+      [ -n "$zpath" ] || continue
+      if ! grep -Fqx -- "$zpath" "$seen_file" 2>/dev/null; then
+        printf '%s\t%s\n' "$zpath" "$zpath"
+        printf '%s\n' "$zpath" >>"$seen_file"
+      fi
+    done
+  fi
+  rm -f "$seen_file"
+  trap - EXIT HUP INT TERM
+}
+
+cmd_names() {
   if [ -f "$BOOKMARKS_FILE" ]; then
     awk -F '\t' '
       NF >= 2 && $1 !~ /^#/ {
         st = (NF >= 4 && $4 != "") ? $4 : "active"
-        if (st == "active") printf "@%s\t%s\n", $1, $2
+        if (st == "active") print $1
       }
-    ' "$BOOKMARKS_FILE" | while IFS='	' read -r label path; do
-      printf '%s\t%s\n' "$label" "$path"
-      printf '%s\n' "$path" >>"$seen_file"
-    done
+    ' "$BOOKMARKS_FILE"
   fi
-  if [ "${DIR_NAVIGATOR_OS_FAVORITES:-1}" != "0" ]; then
-    cmd_os_favorites | while IFS='	' read -r label path; do
-      [ -n "$path" ] || continue
-      if ! grep -Fqx -- "$path" "$seen_file" 2>/dev/null; then
-        printf '%s\t%s\n' "$label" "$path"
-        printf '%s\n' "$path" >>"$seen_file"
-      fi
-    done
-  fi
-  list_zoxide_or_fallback | while IFS= read -r zpath; do
-    [ -n "$zpath" ] || continue
-    if ! grep -Fqx -- "$zpath" "$seen_file" 2>/dev/null; then
-      printf '%s\t%s\n' "$zpath" "$zpath"
-      printf '%s\n' "$zpath" >>"$seen_file"
+}
+
+cmd_prune() {
+  [ -f "$BOOKMARKS_FILE" ] || return 0
+  pruned_tmp="$(mktemp "${TMPDIR:-/tmp}/.dirnav-prune.XXXXXX")"
+  trap 'rm -f "$pruned_tmp"' EXIT HUP INT TERM
+  awk -F '\t' '
+    NF >= 2 && $1 !~ /^#/ {
+      st = (NF >= 4 && $4 != "") ? $4 : "active"
+      if (st == "active") printf "%s\t%s\n", $1, $2
+    }
+  ' "$BOOKMARKS_FILE" >"$pruned_tmp"
+  while IFS='	' read -r name path; do
+    [ -n "$name" ] || continue
+    if [ ! -d "$path" ]; then
+      tsv_upsert "$name" "$path" "deleted"
+      printf 'Pruned @%s (%s)\n' "$name" "$path"
     fi
-  done
-  rm -f "$seen_file"
+  done <"$pruned_tmp"
+  rm -f "$pruned_tmp"
   trap - EXIT HUP INT TERM
 }
 
@@ -371,7 +434,7 @@ cmd_resolve() {
   if [ $# -lt 1 ] || [ -z "$1" ]; then
     return 1
   fi
-  query="$(normalize_name "$1")"
+  query="$(normalize_name "$*")"
   # 1. Exact bookmark match
   if [ -f "$BOOKMARKS_FILE" ]; then
     exact="$(awk -F '\t' -v q="$query" '
@@ -398,7 +461,7 @@ cmd_resolve() {
   fi
   # 3. OS file manager favorites match
   if [ "${DIR_NAVIGATOR_OS_FAVORITES:-1}" != "0" ]; then
-    osmatch="$(cmd_os_favorites | awk -F '\t' -v q="$query" '
+    osmatch="$( ( cmd_os_favorites ) | awk -F '\t' -v q="$query" '
       NF >= 2 && index(tolower($1), tolower(q)) > 0 { print $2; exit }
     ')"
     if [ -n "$osmatch" ]; then
@@ -406,9 +469,9 @@ cmd_resolve() {
       return 0
     fi
   fi
-  # 4. Zoxide query or fallback match
+  # 4. Zoxide query (multi-word tokenized) or fallback match
   if zbin="$(resolve_bin "${DIR_NAVIGATOR_ZOXIDE_BIN:-}" zoxide)"; then
-    if zmatch="$("$zbin" query -- "$query" 2>/dev/null)"; then
+    if zmatch="$("$zbin" query -- "$@" 2>/dev/null)"; then
       if [ -n "$zmatch" ]; then
         printf '%s\n' "$zmatch"
         return 0
@@ -438,7 +501,7 @@ cmd_pick() {
   fi
   list_tmp="$(mktemp "${TMPDIR:-/tmp}/.dirnav-list.XXXXXX")"
   trap 'rm -f "$list_tmp"' EXIT HUP INT TERM
-  cmd_list >"$list_tmp"
+  ( cmd_list ) >"$list_tmp"
   if [ ! -s "$list_tmp" ]; then
     rm -f "$list_tmp"
     trap - EXIT HUP INT TERM
@@ -456,11 +519,7 @@ cmd_pick() {
     nl -ba -w2 -s') ' "$list_tmp" >&2
     printf 'Select number: ' >&2
     idx=""
-    if [ -t 0 ]; then
-      IFS= read -r idx || idx=""
-    else
-      IFS= read -r idx || idx=""
-    fi
+    IFS= read -r idx || idx=""
     if [ -n "$idx" ] && printf '%s' "$idx" | grep -Eq '^[0-9]+$'; then
       chosen="$(sed -n "${idx}p" "$list_tmp" | awk -F '\t' '{ print $2 }')"
     else
@@ -481,8 +540,15 @@ cmd_tui() {
   start_dir="$(normalize_path "${1:-$PWD}")"
   out_file="$(mktemp "${TMPDIR:-/tmp}/.dirnav-tui.XXXXXX")"
   trap 'rm -f "$out_file"' EXIT HUP INT TERM
-  eval_expr="(progn (add-to-list 'load-path \"$REPO_ROOT\") (require 'dir-navigator) (dir-navigator-tui-select \"$out_file\" \"$start_dir\"))"
-  if command -v emacs >/dev/null 2>&1; then
+  esc_root="$(elisp_escape "$REPO_ROOT")"
+  esc_out="$(elisp_escape "$out_file")"
+  esc_dir="$(elisp_escape "$start_dir")"
+  eval_expr="(progn (add-to-list 'load-path \"$esc_root\") (require 'dir-navigator) (dir-navigator-tui-select \"$esc_out\" \"$esc_dir\"))"
+  if [ "${DIR_NAVIGATOR_EMACSCLIENT:-}" != "__disabled__" ] \
+     && command -v emacsclient >/dev/null 2>&1 \
+     && emacsclient -e t >/dev/null 2>&1; then
+    emacsclient -t --eval "$eval_expr" </dev/tty >/dev/tty 2>&1 || true
+  elif command -v emacs >/dev/null 2>&1; then
     emacs -nw -Q --eval "$eval_expr" </dev/tty >/dev/tty 2>&1 || true
   else
     printf 'dir-navigator: emacs not found\n' >&2
@@ -506,14 +572,16 @@ cmd_usage() {
 Usage: dir-navigator <command> [args]
 
 Commands:
-  list                List synced @ bookmarks, OS favorites, and zoxide/history
-  os-favorites        List detected OS file manager favorites (Finder/KDE/GTK/Explorer)
-  pick [query]        Interactive picker (fzf or numbered fallback)
-  resolve <query>     Resolve exact/partial @ bookmark or zoxide directory
-  add [name] [dir]    Bookmark directory (defaults: basename of PWD, PWD)
-  rm <name>           Remove bookmark (writes tombstone to bookmarks.tsv)
-  visit [dir]         Record directory visit in zoxide or fallback history
-  tui [dir]           Open Emacs terminal UI (emacs -nw) to choose a directory
+  list [--bookmarks|--os|--zoxide]  List synced @ bookmarks, OS favorites, and zoxide/history
+  names                             List active @ bookmark names (for shell completion)
+  os-favorites                      List detected OS file manager favorites (Finder/KDE/GTK/Explorer)
+  pick [query]                      Interactive picker (fzf or numbered fallback)
+  resolve <query...>                Resolve exact/partial @ bookmark, OS favorite, or zoxide directory
+  add [name] [dir]                  Bookmark directory (defaults: basename of PWD, PWD)
+  rm <name>                         Remove bookmark (writes tombstone to bookmarks.tsv)
+  prune                             Remove active bookmarks pointing to deleted directories
+  visit [dir]                       Record directory visit in zoxide or fallback history
+  tui [dir]                         Open Emacs terminal UI (emacsclient -t / emacs -nw) to choose a directory
 EOF
 }
 
@@ -522,11 +590,13 @@ subcmd="${1:-}"
 
 case "$subcmd" in
   list) cmd_list "$@" ;;
+  names) cmd_names "$@" ;;
   os-favorites) cmd_os_favorites "$@" ;;
   pick) cmd_pick "$@" ;;
   resolve) cmd_resolve "$@" ;;
   add) cmd_add "$@" ;;
   rm) cmd_rm "$@" ;;
+  prune) cmd_prune "$@" ;;
   visit) cmd_visit "$@" ;;
   tui) cmd_tui "$@" ;;
   -h|--help|help|"") cmd_usage ;;

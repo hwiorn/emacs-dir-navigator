@@ -87,8 +87,11 @@ source "$HOME/.local/share/emacs-dir-navigator/shell/init.fish"
 | `@ + [name]` | Bookmark current directory (defaults to directory basename) |
 | `@ - <name>` | Remove bookmark (syncs tombstone to Emacs) |
 | `dn` / `ecd` / `ecd @` | Same as `@` (`dn` avoids conflicts if you already alias `ecd`) |
-| `dn --emacs` / `ecd --emacs` | Open Emacs TUI (`dir-navigator-mode`) to select and `cd` |
+| `dn --emacs` / `ecd --emacs` | Open Emacs TUI (`emacsclient -t` / `emacs -nw`) to browse and `cd` |
 | `dir-navigator os-favorites` | Inspect auto-detected Finder/KDE/GTK/Explorer favorites |
+| `dir-navigator list [--bookmarks\|--os\|--zoxide]` | Filter candidates by source |
+| `dir-navigator prune` | Remove stale `@` bookmarks pointing to deleted directories |
+| `@ <Tab>` / `dn <Tab>` | Tab-complete active `@` bookmark names (`zsh`/`bash`/`fish`) |
 | `Alt+@` | Insert selected directory path at cursor |
 
 ### Emacs
@@ -98,9 +101,10 @@ source "$HOME/.local/share/emacs-dir-navigator/shell/init.fish"
 | Dired | `@` | Jump via `completing-read` (`@` bookmarks + `zoxide`) |
 | Dired | `C-u @` | Add current Dired directory as `@` bookmark |
 | Global | `M-x dir-navigator` | Open `dir-navigator-mode` buffer |
-| `dir-navigator-mode` (Emacs) | `n` / `p` / `^` / `RET` / `o` / `a` / `d` / `@` / `g` / `q` | Navigate, open Dired, add/delete `@`, jump, refresh, quit |
-| `dir-navigator-mode` (Evil) | `j` / `k` / `h` / `l` / `RET` / `o` / `a` / `d` / `@` / `gr` / `q` | Same in Evil `normal` state |
-| Eshell | `@`, `@ <query>`, `@ + [name]`, `@ - <name>`, `ecd` | Native Eshell jump & bookmark commands |
+| `dir-navigator-mode` (Emacs) | `n` / `p` / `^` / `RET` / `c` / `o` / `a` / `d` / `@` / `g` / `q` | Navigate, enter, confirm TUI `cd`, open Dired, add/delete `@`, jump, refresh, quit |
+| `dir-navigator-mode` (Evil) | `j` / `k` / `h` / `l` / `RET` / `c` / `o` / `a` / `d` / `@` / `gr` / `q` | Same in Evil `normal` state |
+| Eshell | `@`, `@ <query>`, `@ + [name]`, `@ - <name>`, `dn`, `ecd` | Native Eshell jump & bookmark commands |
+| Global | `M-x dir-navigator-prune-bookmarks` | Remove stale `@` bookmarks whose directories no longer exist |
 
 ## Architecture
 

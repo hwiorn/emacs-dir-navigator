@@ -26,6 +26,19 @@
   :type 'boolean
   :group 'dir-navigator)
 
+(defcustom dir-navigator-os-cache-ttl 30
+  "Seconds to cache detected OS file manager favorites before re-querying."
+  :type 'integer
+  :group 'dir-navigator)
+
+(defvar dir-navigator-os--cache nil
+  "Cached OS favorites cons cell (TIMESTAMP . ITEMS).")
+
+(defun dir-navigator-os-clear-cache ()
+  "Clear cached OS file manager favorites so the next call refreshes them."
+  (interactive)
+  (setq dir-navigator-os--cache nil))
+
 (defun dir-navigator-os--decode-file-url (url)
   "Decode a `file://' URL into a normalized local directory path, or nil."
   (when (and (stringp url) (string-prefix-p "file://" url))
@@ -153,8 +166,11 @@
                      "seen = set()\n"
                      "for o in objs:\n"
                      "  if isinstance(o, bytes):\n"
-                     "    for m in re.findall(rb'(?:/[A-Za-z0-9._ -]+)+', o):\n"
-                     "      p = m.decode('utf-8', 'ignore')\n"
+                     "    for m in re.findall(rb'(?:/[^\\x00-\\x1f/]+)+', o):\n"
+                     "      try:\n"
+                     "        p = m.decode('utf-8')\n"
+                     "      except UnicodeDecodeError:\n"
+                     "        continue\n"
                      "      if p.startswith(('/Users/', '/Volumes/', '/Applications')) and os.path.isdir(p) and p not in seen:\n"
                      "        seen.add(p)\n"
                      "        print(p)\n"))
@@ -237,8 +253,8 @@ When WSL-P is non-nil, convert drive paths to `/mnt/<drive>/...'."
 
 ;;; --- Unified Entry Point ---
 
-(defun dir-navigator-os-favorites ()
-  "Return deduplicated directory favorites from detected OS file managers."
+(defun dir-navigator-os--collect-favorites ()
+  "Collect deduplicated directory favorites from detected OS file managers."
   (let ((raw nil)
         (seen (make-hash-table :test #'equal))
         (result nil))
@@ -259,6 +275,17 @@ When WSL-P is non-nil, convert drive paths to `/mnt/<drive>/...'."
           (puthash path t seen)
           (push it result))))
     (nreverse result)))
+
+(defun dir-navigator-os-favorites ()
+  "Return cached deduplicated directory favorites from OS file managers."
+  (let ((now (float-time)))
+    (if (and dir-navigator-os--cache
+             (> dir-navigator-os-cache-ttl 0)
+             (< (- now (car dir-navigator-os--cache)) dir-navigator-os-cache-ttl))
+        (cdr dir-navigator-os--cache)
+      (let ((items (dir-navigator-os--collect-favorites)))
+        (setq dir-navigator-os--cache (cons now items))
+        items))))
 
 (provide 'dir-navigator-os)
 ;;; dir-navigator-os.el ends here

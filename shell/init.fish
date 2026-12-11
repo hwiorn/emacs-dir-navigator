@@ -30,7 +30,7 @@ function @ --description "Jump to synced @ bookmark or zoxide directory"
             end
         case '*'
             set -l query (string join " " -- $argv)
-            set -l target (dir-navigator resolve "$query" 2>/dev/null)
+            set -l target (dir-navigator resolve $argv 2>/dev/null)
             if test $status -ne 0 -o -z "$target"
                 set target (dir-navigator pick "$query")
                 or return 1
@@ -80,4 +80,7 @@ if status is-interactive
         commandline -f repaint
     end
     bind \e@ _dir_navigator_fish_widget
+    complete -c @ -f -a '(dir-navigator names 2>/dev/null)'
+    complete -c dn -f -a '(dir-navigator names 2>/dev/null)'
+    complete -c ecd -f -a '(dir-navigator names 2>/dev/null)'
 end
