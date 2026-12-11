@@ -42,7 +42,7 @@ function @ --description "Jump to synced @ bookmark or zoxide directory"
     end
 end
 
-function ecd --description "Emacs directory navigator (CLI or --emacs TUI)"
+function dn --description "Emacs directory navigator (CLI or --emacs TUI)"
     set -l count (count $argv)
     if test $count -ge 1
         switch $argv[1]
@@ -64,6 +64,10 @@ function ecd --description "Emacs directory navigator (CLI or --emacs TUI)"
         end
     end
     @ $argv
+end
+
+function ecd --description "Alias for dn (Emacs directory navigator)"
+    dn $argv
 end
 
 # Explicit Alt+@ widget (only in interactive fish)

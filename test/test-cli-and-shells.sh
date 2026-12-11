@@ -109,10 +109,11 @@ if command -v zsh >/dev/null 2>&1; then
   assert_eq "zsh: @ + and @ <name> changes directory" "$(cd "$DIR_WORK" && pwd -P)" "$(cd "$ZSH_PWD" && pwd -P)"
 
   ZSH_SAFE="$(zsh -fc "
+    alias ecd='echo existing-ecd-alias'
     source '$REPO_ROOT/shell/init.zsh'
     printf '%s' 'claude @README.md user@host'
   ")"
-  assert_eq "zsh: mid-command @ is never intercepted" "claude @README.md user@host" "$ZSH_SAFE"
+  assert_eq "zsh: init.zsh survives pre-existing ecd alias and ignores mid-command @" "claude @README.md user@host" "$ZSH_SAFE"
 fi
 
 # 4. BASH integration test

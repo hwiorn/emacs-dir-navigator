@@ -2,7 +2,7 @@
 # Author: Tim Lee <hwiorn@gmail.com>
 # URL: https://github.com/hwiorn/emacs-dir-navigator
 
-@() {
+function @ {
   case "${1:-}" in
     +)
       shift
@@ -25,7 +25,7 @@
   esac
 }
 
-ecd() {
+function dn {
   case "${1:-}" in
     --emacs|-e)
       shift
@@ -41,6 +41,10 @@ ecd() {
       @ "$@"
       ;;
   esac
+}
+
+function ecd {
+  dn "$@"
 }
 
 # Explicit Alt+@ Readline binding (only in interactive bash)
