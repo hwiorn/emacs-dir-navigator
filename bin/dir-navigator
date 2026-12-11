@@ -149,6 +149,189 @@ list_zoxide_or_fallback() {
   fi
 }
 
+url_decode_file_path() {
+  raw="$1"
+  case "$raw" in
+    file://localhost/*) raw="/${raw#file://localhost/}" ;;
+    file://*) raw="${raw#file://}" ;;
+    *) return 1 ;;
+  esac
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1]))' "$raw"
+  else
+    # Pure POSIX fallback for common percent-encoding (%20 etc.)
+    printf '%b\n' "$(printf '%s' "$raw" | sed 's/%/\\x/g')"
+  fi
+}
+
+emit_kde_favorites() {
+  xbel="${XDG_DATA_HOME:-$HOME/.local/share}/user-places.xbel"
+  [ -r "$xbel" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$xbel" <<'PYEOF'
+import os, sys, urllib.parse, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    sys.exit(0)
+for bm in root.findall("bookmark"):
+    hidden = any((el.text or "").strip().lower() == "true" for el in bm.iter("isHidden"))
+    if hidden:
+        continue
+    href = bm.attrib.get("href", "")
+    if not href.startswith("file://"):
+        continue
+    path = urllib.parse.unquote(href[len("file://"):])
+    if path.startswith("localhost/"):
+        path = "/" + path[len("localhost/"):]
+    path = path.rstrip("/") or "/"
+    if not os.path.isdir(path):
+        continue
+    title_el = bm.find("title")
+    title = (title_el.text or "").strip() if title_el is not None else ""
+    if not title:
+        title = os.path.basename(path) or path
+    print(f"@kde:{title}\t{path}")
+PYEOF
+  fi
+}
+
+emit_gtk_favorites() {
+  gtk_file="${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/bookmarks"
+  [ -r "$gtk_file" ] || gtk_file="$HOME/.gtk-bookmarks"
+  [ -r "$gtk_file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      file://*)
+        url="${line%% *}"
+        if [ "$url" != "$line" ]; then
+          alias_name="${line#* }"
+        else
+          alias_name=""
+        fi
+        path="$(url_decode_file_path "$url" 2>/dev/null || true)"
+        [ -n "$path" ] || continue
+        while [ "$path" != "/" ] && [ "${path%/}" != "$path" ]; do
+          path="${path%/}"
+        done
+        [ -d "$path" ] || continue
+        if [ -z "$alias_name" ]; then
+          alias_name="$(basename -- "$path")"
+        fi
+        printf '@gtk:%s\t%s\n' "$alias_name" "$path"
+        ;;
+    esac
+  done <"$gtk_file"
+}
+
+emit_finder_favorites() {
+  [ "$(uname -s 2>/dev/null || true)" = "Darwin" ] || return 0
+  found=0
+  if command -v mysides >/dev/null 2>&1; then
+    mysides list 2>/dev/null | while IFS= read -r line; do
+      case "$line" in
+        *" -> file://"*)
+          name="${line%% -> file://*}"
+          url="file://${line#* -> file://}"
+          path="$(url_decode_file_path "$url" 2>/dev/null || true)"
+          [ -n "$path" ] || continue
+          path="$(normalize_path "$path")"
+          [ -d "$path" ] || continue
+          printf '@finder:%s\t%s\n' "$name" "$path"
+          ;;
+      esac
+    done
+    return 0
+  fi
+  base="$HOME/Library/Application Support/com.apple.sharedfilelist"
+  for ext in sfl4 sfl3 sfl2; do
+    sfl="$base/com.apple.LSSharedFileList.FavoriteItems.$ext"
+    if [ -r "$sfl" ] && command -v python3 >/dev/null 2>&1; then
+      python3 - "$sfl" <<'PYEOF'
+import os, plistlib, re, sys
+try:
+    data = plistlib.load(open(sys.argv[1], "rb"))
+except Exception:
+    sys.exit(0)
+seen = set()
+for o in data.get("$objects", []):
+    if isinstance(o, bytes):
+        for m in re.findall(rb"(?:/[A-Za-z0-9._ -]+)+", o):
+            p = m.decode("utf-8", "ignore").rstrip("/") or "/"
+            if p.startswith(("/Users/", "/Volumes/", "/Applications")) and os.path.isdir(p) and p not in seen:
+                seen.add(p)
+                print(f"@finder:{os.path.basename(p) or p}\t{p}")
+PYEOF
+      found=1
+      break
+    fi
+  done
+  if [ "$found" -eq 0 ]; then
+    for rel in Desktop Documents Downloads Applications Movies Music Pictures; do
+      d="$HOME/$rel"
+      [ -d "$d" ] && printf '@finder:%s\t%s\n' "$rel" "$d"
+    done
+    icloud="$HOME/Library/Mobile Documents/com~apple~CloudDocs"
+    [ -d "$icloud" ] && printf '@finder:iCloud Drive\t%s\n' "$icloud"
+  fi
+}
+
+emit_explorer_favorites() {
+  is_wsl=0
+  if [ -r /proc/version ] && grep -Eqi 'microsoft|wsl' /proc/version 2>/dev/null; then
+    is_wsl=1
+  fi
+  ps_bin=""
+  if command -v powershell.exe >/dev/null 2>&1; then
+    ps_bin="powershell.exe"
+  elif [ "$is_wsl" -eq 0 ] && command -v pwsh >/dev/null 2>&1; then
+    case "$(uname -s 2>/dev/null || true)" in
+      MINGW*|MSYS*|CYGWIN*) ps_bin="pwsh" ;;
+    esac
+  fi
+  [ -n "$ps_bin" ] || return 0
+  "$ps_bin" -NoProfile -NonInteractive -Command "(New-Object -ComObject Shell.Application).Namespace('shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}').Items() | ForEach-Object { \$_.Path }" 2>/dev/null \
+    | tr -d '\r' \
+    | while IFS= read -r wpath; do
+      case "$wpath" in
+        [A-Za-z]:\\*|[A-Za-z]:/*)
+          if [ "$is_wsl" -eq 1 ]; then
+            drive="$(printf '%s' "${wpath%%:*}" | tr 'A-Z' 'a-z')"
+            rest="$(printf '%s' "${wpath#?:}" | tr '\\' '/')"
+            lpath="/mnt/${drive}${rest}"
+          else
+            lpath="$(printf '%s' "$wpath" | tr '\\' '/')"
+          fi
+          lpath="$(normalize_path "$lpath")"
+          [ -d "$lpath" ] || continue
+          printf '@explorer:%s\t%s\n' "$(basename -- "$lpath")" "$lpath"
+          ;;
+      esac
+    done
+}
+
+cmd_os_favorites() {
+  if [ "${DIR_NAVIGATOR_OS_FAVORITES:-1}" = "0" ]; then
+    return 0
+  fi
+  os_seen="$(mktemp "${TMPDIR:-/tmp}/.dirnav-os-seen.XXXXXX")"
+  trap 'rm -f "$os_seen"' EXIT HUP INT TERM
+  {
+    emit_kde_favorites
+    emit_gtk_favorites
+    emit_finder_favorites
+    emit_explorer_favorites
+  } | while IFS='	' read -r label path; do
+    [ -n "$path" ] || continue
+    if ! grep -Fqx -- "$path" "$os_seen" 2>/dev/null; then
+      printf '%s\t%s\n' "$label" "$path"
+      printf '%s\n' "$path" >>"$os_seen"
+    fi
+  done
+  rm -f "$os_seen"
+  trap - EXIT HUP INT TERM
+}
+
 cmd_list() {
   ensure_data_dir
   seen_file="$(mktemp "${TMPDIR:-/tmp}/.dirnav-seen.XXXXXX")"
@@ -162,6 +345,15 @@ cmd_list() {
     ' "$BOOKMARKS_FILE" | while IFS='	' read -r label path; do
       printf '%s\t%s\n' "$label" "$path"
       printf '%s\n' "$path" >>"$seen_file"
+    done
+  fi
+  if [ "${DIR_NAVIGATOR_OS_FAVORITES:-1}" != "0" ]; then
+    cmd_os_favorites | while IFS='	' read -r label path; do
+      [ -n "$path" ] || continue
+      if ! grep -Fqx -- "$path" "$seen_file" 2>/dev/null; then
+        printf '%s\t%s\n' "$label" "$path"
+        printf '%s\n' "$path" >>"$seen_file"
+      fi
     done
   fi
   list_zoxide_or_fallback | while IFS= read -r zpath; do
@@ -204,7 +396,17 @@ cmd_resolve() {
       return 0
     fi
   fi
-  # 3. Zoxide query or fallback match
+  # 3. OS file manager favorites match
+  if [ "${DIR_NAVIGATOR_OS_FAVORITES:-1}" != "0" ]; then
+    osmatch="$(cmd_os_favorites | awk -F '\t' -v q="$query" '
+      NF >= 2 && index(tolower($1), tolower(q)) > 0 { print $2; exit }
+    ')"
+    if [ -n "$osmatch" ]; then
+      printf '%s\n' "$osmatch"
+      return 0
+    fi
+  fi
+  # 4. Zoxide query or fallback match
   if zbin="$(resolve_bin "${DIR_NAVIGATOR_ZOXIDE_BIN:-}" zoxide)"; then
     if zmatch="$("$zbin" query -- "$query" 2>/dev/null)"; then
       if [ -n "$zmatch" ]; then
@@ -304,7 +506,8 @@ cmd_usage() {
 Usage: dir-navigator <command> [args]
 
 Commands:
-  list                List synced @ bookmarks and zoxide/history directories
+  list                List synced @ bookmarks, OS favorites, and zoxide/history
+  os-favorites        List detected OS file manager favorites (Finder/KDE/GTK/Explorer)
   pick [query]        Interactive picker (fzf or numbered fallback)
   resolve <query>     Resolve exact/partial @ bookmark or zoxide directory
   add [name] [dir]    Bookmark directory (defaults: basename of PWD, PWD)
@@ -319,6 +522,7 @@ subcmd="${1:-}"
 
 case "$subcmd" in
   list) cmd_list "$@" ;;
+  os-favorites) cmd_os_favorites "$@" ;;
   pick) cmd_pick "$@" ;;
   resolve) cmd_resolve "$@" ;;
   add) cmd_add "$@" ;;

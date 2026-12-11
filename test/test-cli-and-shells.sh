@@ -64,8 +64,10 @@ DIR_OTHER="$SANDBOX/other"
 mkdir -p "$DIR_WORK" "$DIR_DOCS" "$DIR_OTHER"
 
 export XDG_DATA_HOME="$SANDBOX/xdg"
+export XDG_CONFIG_HOME="$SANDBOX/xdg-config"
 export DIR_NAVIGATOR_ZOXIDE_BIN="__disabled__"
 export DIR_NAVIGATOR_FZF_BIN="__disabled__"
+export DIR_NAVIGATOR_OS_FAVORITES="0"
 export PATH="$REPO_ROOT/bin:$PATH"
 
 # 1. CLI add / list / resolve / rm (tombstone)
@@ -181,6 +183,37 @@ if command -v zoxide >/dev/null 2>&1; then
   )"
   assert_eq "Real zoxide: resolve finds visited directory" "$ZO_TARGET" "$ZO_RESOLVED"
 fi
+
+# 8. OS file manager favorites integration (KDE XBEL + GTK bookmarks)
+mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME/gtk-3.0"
+DIR_KDE="$SANDBOX/kde fav"
+DIR_GTK="$SANDBOX/gtk fav"
+mkdir -p "$DIR_KDE" "$DIR_GTK"
+cat >"$XDG_DATA_HOME/user-places.xbel" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<xbel>
+  <bookmark href="file://${SANDBOX}/kde%20fav">
+    <title>KDE Fav</title>
+  </bookmark>
+  <bookmark href="file://${DIR_OTHER}">
+    <title>Hidden Entry</title>
+    <info><metadata><isHidden>true</isHidden></metadata></info>
+  </bookmark>
+</xbel>
+EOF
+printf 'file://%s/gtk%%20fav MyGTK\nsftp://example.com/skip\n' "$SANDBOX" >"$XDG_CONFIG_HOME/gtk-3.0/bookmarks"
+
+OS_OUT="$(DIR_NAVIGATOR_OS_FAVORITES=1 "$CLI" os-favorites)"
+assert_contains "CLI os-favorites reads KDE user-places.xbel" "@kde:KDE Fav	$DIR_KDE" "$OS_OUT"
+assert_not_contains "CLI os-favorites skips hidden KDE entries" "Hidden Entry" "$OS_OUT"
+assert_contains "CLI os-favorites reads GTK bookmarks" "@gtk:MyGTK	$DIR_GTK" "$OS_OUT"
+assert_not_contains "CLI os-favorites skips non-file GTK URLs" "sftp://" "$OS_OUT"
+
+LIST_WITH_OS="$(DIR_NAVIGATOR_OS_FAVORITES=1 "$CLI" list)"
+assert_contains "CLI list auto-merges OS favorites" "@gtk:MyGTK	$DIR_GTK" "$LIST_WITH_OS"
+
+LIST_WITHOUT_OS="$(DIR_NAVIGATOR_OS_FAVORITES=0 "$CLI" list)"
+assert_not_contains "DIR_NAVIGATOR_OS_FAVORITES=0 disables OS favorites" "@gtk:MyGTK" "$LIST_WITHOUT_OS"
 
 printf "\nSummary: %d passed, %d failed\n" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -17,6 +17,7 @@
 (require 'subr-x)
 (require 'dir-navigator-sync)
 (require 'dir-navigator-zoxide)
+(require 'dir-navigator-os)
 
 (declare-function dir-navigator-jump "dir-navigator" (&optional query))
 (declare-function evil-set-initial-state "evil" (mode state))
@@ -147,6 +148,19 @@
              name
              nil)))
       (insert "  (no bookmarks yet — press 'a' to add current directory)\n"))
+    (when dir-navigator-auto-import-os-favorites
+      (let ((os-favs (dir-navigator-os-favorites)))
+        (when os-favs
+          (insert "\n[OS Favorites]\n")
+          (dolist (fav os-favs)
+            (dir-navigator-ui--insert-entry
+             (format "%s%s:%s"
+                     dir-navigator-bookmark-prefix
+                     (plist-get fav :provider)
+                     (plist-get fav :name))
+             (plist-get fav :path)
+             nil
+             (symbol-name (plist-get fav :provider)))))))
     (goto-char (point-min))
     (dir-navigator-ui-next)))
 

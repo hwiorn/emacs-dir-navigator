@@ -14,6 +14,12 @@ Interactive directory navigator for **Emacs (Dired, Eshell, Evil & default keyma
 - **`zoxide` Frecency Integration (with Fallback)**
   - Queries `zoxide query -l -s` and records directory visits from Dired, Eshell, and shell jumps via `zoxide add`.
   - Gracefully falls back to a local `history.tsv` when `zoxide` is not installed.
+- **OS File Manager Favorites Auto-Import (Read-Only)**
+  - **macOS Finder**: reads `mysides` or `FavoriteItems.sfl4/.sfl3/.sfl2` (when Full Disk Access is granted), with graceful fallback to standard Finder sidebar folders (`Desktop`, `Documents`, `Downloads`, `iCloud Drive`, etc.).
+  - **KDE Dolphin / Plasma**: parses `~/.local/share/user-places.xbel` (visible `file://` directories only).
+  - **GNOME / GTK (Nautilus, Thunar, Nemo, Caja)**: parses `~/.config/gtk-3.0/bookmarks`.
+  - **Windows Explorer (Native & WSL)**: queries Quick Access via PowerShell `Shell.Application` and converts Windows paths to `/mnt/<drive>/...` under WSL.
+  - Appears automatically in `@` jump candidates (`@finder:...`, `@kde:...`, `@gtk:...`, `@explorer:...`) and in the `[OS Favorites]` section of `dir-navigator-mode`. Toggle with `dir-navigator-auto-import-os-favorites` (Emacs) or `DIR_NAVIGATOR_OS_FAVORITES=0` (CLI).
 - **Non-Colliding `@` Interactive Shell UX (`zsh`, `bash`, `fish`)**
   - `@` (interactive picker via `fzf` or numbered fallback), `@ <query>` (instant jump), `@ + [name]` (bookmark `PWD`), `@ - <name>` (remove bookmark).
   - `ecd --emacs` / `ecd -e` launches the Emacs terminal UI (`emacs -nw`) to browse and `cd` your parent shell.
@@ -80,8 +86,9 @@ source "$HOME/.local/share/emacs-dir-navigator/shell/init.fish"
 | `@ <query>` | Jump to exact/partial `@` bookmark or `zoxide` match |
 | `@ + [name]` | Bookmark current directory (defaults to directory basename) |
 | `@ - <name>` | Remove bookmark (syncs tombstone to Emacs) |
-| `ecd` / `ecd @` | Same as `@` |
-| `ecd --emacs` | Open Emacs TUI (`dir-navigator-mode`) to select and `cd` |
+| `dn` / `ecd` / `ecd @` | Same as `@` (`dn` avoids conflicts if you already alias `ecd`) |
+| `dn --emacs` / `ecd --emacs` | Open Emacs TUI (`dir-navigator-mode`) to select and `cd` |
+| `dir-navigator os-favorites` | Inspect auto-detected Finder/KDE/GTK/Explorer favorites |
 | `Alt+@` | Insert selected directory path at cursor |
 
 ### Emacs
@@ -100,6 +107,7 @@ source "$HOME/.local/share/emacs-dir-navigator/shell/init.fish"
 - [dir-navigator.el](dir-navigator.el) — Entry point, Dired/Eshell commands, global minor mode
 - [dir-navigator-sync.el](dir-navigator-sync.el) — 4-column TSV ↔ `bookmark.el` LWW + tombstone sync
 - [dir-navigator-zoxide.el](dir-navigator-zoxide.el) — `zoxide` integration & fallback history
+- [dir-navigator-os.el](dir-navigator-os.el) — Read-only OS file manager favorites (Finder, KDE, GTK, Windows Explorer)
 - [dir-navigator-ui.el](dir-navigator-ui.el) — `dir-navigator-mode` buffer UI (Emacs & Evil keymaps)
 - [bin/dir-navigator](bin/dir-navigator) — POSIX CLI (`list`, `pick`, `resolve`, `add`, `rm`, `visit`, `tui`)
 - [shell/init.zsh](shell/init.zsh), [shell/init.bash](shell/init.bash), [shell/init.fish](shell/init.fish) — Shell wrappers & `Alt+@` widgets

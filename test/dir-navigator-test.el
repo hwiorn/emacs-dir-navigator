@@ -20,6 +20,7 @@
 
 (require 'dir-navigator-sync)
 (require 'dir-navigator-zoxide)
+(require 'dir-navigator-os)
 (require 'dir-navigator-ui)
 (require 'dir-navigator)
 
@@ -36,7 +37,8 @@
           (bookmark-default-file (expand-file-name "emacs-bookmarks" sandbox))
           (bookmark-alist nil)
           (bookmark-save-flag nil)
-          (dir-navigator-zoxide-executable nil))
+          (dir-navigator-zoxide-executable nil)
+          (dir-navigator-auto-import-os-favorites nil))
      (make-directory dir-a t)
      (make-directory dir-b t)
      (make-directory dir-c t)
@@ -219,6 +221,95 @@
         (should (equal (directory-file-name cd-target) (directory-file-name dir-a)))
         (eshell/@ "-" "esh-a")
         (should-not (dir-navigator-sync-find-entry "esh-a" (dir-navigator-sync-active-bookmarks)))))))
+
+;;; --- OS File Manager Favorites Tests (Finder, KDE, GTK, Explorer) ---
+
+(ert-deftest dir-navigator-test-os-kde-xbel-parsing ()
+  (dir-navigator-test--with-sandbox
+    (let ((xbel (expand-file-name "user-places.xbel" sandbox)))
+      (with-temp-file xbel
+        (insert (format "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<xbel>
+  <bookmark href=\"file://%s\">
+    <title>Alpha Dir</title>
+  </bookmark>
+  <bookmark href=\"file://%s\">
+    <title>Beta Space</title>
+  </bookmark>
+  <bookmark href=\"file://%s\">
+    <title>Hidden Gamma</title>
+    <info><metadata><isHidden>true</isHidden></metadata></info>
+  </bookmark>
+  <bookmark href=\"trash:/\">
+    <title>Trash</title>
+  </bookmark>
+</xbel>\n"
+                        dir-a
+                        (replace-regexp-in-string " " "%20" dir-b)
+                        dir-c)))
+      (let* ((items (dir-navigator-os-kde-favorites xbel))
+             (paths (mapcar (lambda (e) (plist-get e :path)) items))
+             (names (mapcar (lambda (e) (plist-get e :name)) items)))
+        (should (= (length items) 2))
+        (should (member (directory-file-name dir-a) paths))
+        (should (member (directory-file-name dir-b) paths))
+        (should (member "Alpha Dir" names))
+        (should (member "Beta Space" names))
+        (should-not (member (directory-file-name dir-c) paths))))))
+
+(ert-deftest dir-navigator-test-os-gtk-bookmarks-parsing ()
+  (dir-navigator-test--with-sandbox
+    (let ((gtk-file (expand-file-name "gtk-bookmarks" sandbox)))
+      (with-temp-file gtk-file
+        (insert (format "file://%s CustomAlpha\nfile://%s\nsftp://example.com/remote\n"
+                        dir-a
+                        (replace-regexp-in-string " " "%20" dir-b))))
+      (let ((items (dir-navigator-os-gtk-favorites gtk-file)))
+        (should (= (length items) 2))
+        (should (equal (plist-get (nth 0 items) :name) "CustomAlpha"))
+        (should (equal (plist-get (nth 0 items) :path) (directory-file-name dir-a)))
+        (should (equal (plist-get (nth 1 items) :name) "beta space"))
+        (should (equal (plist-get (nth 1 items) :path) (directory-file-name dir-b)))))))
+
+(ert-deftest dir-navigator-test-os-explorer-output-parsing ()
+  (let* ((sample "C:\\Users\\Tim\\Projects\r\nD:\\My Docs\r\n::{679f85cb-0220-4080-b29b-5540cc05aab6}\r\n")
+         (wsl-items (dir-navigator-os--parse-explorer-output sample t))
+         (win-items (dir-navigator-os--parse-explorer-output sample nil)))
+    (should (= (length wsl-items) 2))
+    (should (equal (plist-get (nth 0 wsl-items) :path) "/mnt/c/Users/Tim/Projects"))
+    (should (equal (plist-get (nth 1 wsl-items) :path) "/mnt/d/My Docs"))
+    (should (= (length win-items) 2))
+    (should (equal (plist-get (nth 0 win-items) :name) "Projects"))))
+
+(ert-deftest dir-navigator-test-os-finder-mysides-parsing ()
+  (dir-navigator-test--with-sandbox
+    (let* ((sample (format "Work -> file://%s/\nDocs -> file://%s/\nMissing -> file:///nonexistent-xyz-path/\n"
+                           dir-a
+                           (replace-regexp-in-string " " "%20" dir-b)))
+           (items (dir-navigator-os--parse-mysides-output sample)))
+      (should (= (length items) 2))
+      (should (equal (plist-get (nth 0 items) :name) "Work"))
+      (should (equal (plist-get (nth 0 items) :path) (directory-file-name dir-a)))
+      (should (equal (plist-get (nth 1 items) :path) (directory-file-name dir-b))))))
+
+(ert-deftest dir-navigator-test-candidates-merge-os-favorites ()
+  (dir-navigator-test--with-sandbox
+    (let ((dir-navigator-auto-import-os-favorites t))
+      (dir-navigator-sync-add "alpha" dir-a 1000)
+      (cl-letf (((symbol-function 'dir-navigator-os-favorites)
+                 (lambda ()
+                   (list (list :provider 'finder :name "AlphaDup" :path (directory-file-name dir-a))
+                         (list :provider 'kde :name "GammaOS" :path (directory-file-name dir-c))))))
+        (let* ((cands (dir-navigator-candidates))
+               (paths (mapcar (lambda (c) (plist-get c :path)) cands))
+               (os-cand (cl-find-if (lambda (c) (eq (plist-get c :source) 'os-favorite)) cands)))
+          ;; Explicit @alpha wins over duplicate OS favorite for dir-a
+          (should (= (cl-count (directory-file-name dir-a) paths :test #'equal) 1))
+          (should (eq (plist-get (car cands) :source) 'bookmark))
+          ;; Non-duplicate OS favorite appears with os-favorite source
+          (should os-cand)
+          (should (equal (plist-get os-cand :path) (directory-file-name dir-c)))
+          (should (equal (plist-get os-cand :label) "@kde:GammaOS")))))))
 
 (provide 'dir-navigator-test)
 ;;; dir-navigator-test.el ends here

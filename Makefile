@@ -18,6 +18,7 @@ compile:
 		-f batch-byte-compile \
 		dir-navigator-sync.el \
 		dir-navigator-zoxide.el \
+		dir-navigator-os.el \
 		dir-navigator-ui.el \
 		dir-navigator.el
 

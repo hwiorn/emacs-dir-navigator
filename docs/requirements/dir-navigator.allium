@@ -15,10 +15,33 @@ entity ZoxideEntry {
 }
 
 entity Candidate {
-  source: Enum(bookmark, zoxide, fallback)
-  label: String         -- '@name' for bookmark, path/basename for zoxide
+  source: Enum(bookmark, os-favorite, zoxide, fallback)
+  label: String         -- '@name' for bookmark, '@os:name' or label for OS favorite, path for zoxide
   path: Path
   score: Float?
+}
+
+entity OSFavorite {
+  provider: Enum(finder, kde, gtk, explorer)
+  name: String
+  path: Path
+}
+
+invariant os_favorites_integration {
+  -- Read-only automatic import from OS file manager favorites:
+  --   macOS Finder: FavoriteItems.sfl4/.sfl3/.sfl2 (when TCC-readable), mysides,
+  --                 or standard Finder folders fallback.
+  --   KDE Dolphin:  ~/.local/share/user-places.xbel (file:// only, skips isHidden=true,
+  --                 URL-decodes percent-encoded paths).
+  --   GTK/GNOME:    ~/.config/gtk-3.0/bookmarks (file:// only, optional custom alias,
+  --                 URL-decodes percent-encoded paths).
+  --   Windows Explorer (native & WSL): Quick Access via PowerShell Shell.Application
+  --                 (converting C:\... to /mnt/c/... under WSL).
+  -- OS favorites are never written back destructively to OS binary stores.
+  -- Candidate merge priority: explicit '@' bookmarks > OS favorites > zoxide/fallback,
+  -- deduplicated by normalized directory path.
+  -- Can be toggled via `dir-navigator-auto-import-os-favorites` (Emacs) and
+  -- `DIR_NAVIGATOR_OS_FAVORITES=0` (CLI).
 }
 
 -- Shared TSV Store Invariants
