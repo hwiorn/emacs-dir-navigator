@@ -38,8 +38,23 @@ elisp_escape() {
   printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
+is_remote_path() {
+  case "$1" in
+    ssh:*|/[A-Za-z0-9_-]*:*:*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 normalize_path() {
   raw="$1"
+  if is_remote_path "$raw"; then
+    case "$raw" in
+      *:/|*:) printf '%s\n' "$raw" ;;
+      */) printf '%s\n' "${raw%/}" ;;
+      *) printf '%s\n' "$raw" ;;
+    esac
+    return 0
+  fi
   if [ -d "$raw" ]; then
     p="$(CDPATH= cd -- "$raw" && pwd)"
   else
@@ -61,6 +76,7 @@ ensure_data_dir() {
 }
 
 cmd_visit() {
+  is_remote_path "${1:-}" && return 0
   dir="$(normalize_path "${1:-$PWD}")"
   [ -d "$dir" ] || return 0
   if zbin="$(resolve_bin "${DIR_NAVIGATOR_ZOXIDE_BIN:-}" zoxide)"; then
@@ -351,15 +367,82 @@ cmd_os_favorites() {
   trap - EXIT HUP INT TERM
 }
 
+cmd_ssh_hosts() {
+  if [ "${DIR_NAVIGATOR_SSH_CONFIG:-1}" = "0" ]; then
+    return 0
+  fi
+  cfg="${DIR_NAVIGATOR_SSH_CONFIG_FILE:-$HOME/.ssh/config}"
+  [ -r "$cfg" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$cfg" <<'PYEOF'
+import glob, os, re, sys
+
+visited = set()
+seen = set()
+
+def parse_file(path):
+    try:
+        real = os.path.realpath(path)
+    except OSError:
+        return
+    if real in visited or not os.path.isfile(real):
+        return
+    visited.add(real)
+    base_dir = os.path.dirname(real)
+    try:
+        with open(real, "r", encoding="utf-8", errors="ignore") as f:
+            lines = f.readlines()
+    except OSError:
+        return
+    for raw in lines:
+        line = re.sub(r"#.*", "", raw).strip()
+        if not line:
+            continue
+        parts = re.split(r"[\s=]+", line)
+        key = parts[0].lower()
+        vals = parts[1:]
+        if key == "include":
+            for pat in vals:
+                exp = os.path.expanduser(pat)
+                if not os.path.isabs(exp):
+                    exp = os.path.join(base_dir, exp)
+                for inc in sorted(glob.glob(exp)):
+                    parse_file(inc)
+        elif key == "host":
+            for tok in vals:
+                if not tok or tok.startswith("!") or "*" in tok or "?" in tok:
+                    continue
+                if tok not in seen:
+                    seen.add(tok)
+                    print(f"@ssh:{tok}\tssh:{tok}")
+
+parse_file(sys.argv[1])
+PYEOF
+  else
+    awk '
+      { sub(/#.*/, "") }
+      tolower($1) == "host" {
+        for (i = 2; i <= NF; i++) {
+          h = $i
+          if (h != "" && substr(h, 1, 1) != "!" && index(h, "*") == 0 && index(h, "?") == 0 && !seen[h]++) {
+            printf "@ssh:%s\tssh:%s\n", h, h
+          }
+        }
+      }
+    ' "$cfg"
+  fi
+}
+
 cmd_list() {
   filter="${1:-all}"
   case "$filter" in
     all|"") filter="all" ;;
     --bookmarks) filter="bookmarks" ;;
     --os) filter="os" ;;
+    --ssh) filter="ssh" ;;
     --zoxide) filter="zoxide" ;;
     *)
-      printf 'Usage: dir-navigator list [--bookmarks|--os|--zoxide]\n' >&2
+      printf 'Usage: dir-navigator list [--bookmarks|--os|--ssh|--zoxide]\n' >&2
       return 1
       ;;
   esac
@@ -390,6 +473,17 @@ cmd_list() {
       done
     fi
   fi
+  if [ "$filter" = "all" ] || [ "$filter" = "ssh" ]; then
+    if [ "${DIR_NAVIGATOR_SSH_CONFIG:-1}" != "0" ]; then
+      ( cmd_ssh_hosts ) | while IFS='	' read -r label path; do
+        [ -n "$path" ] || continue
+        if ! grep -Fqx -- "$path" "$seen_file" 2>/dev/null; then
+          printf '%s\t%s\n' "$label" "$path"
+          printf '%s\n' "$path" >>"$seen_file"
+        fi
+      done
+    fi
+  fi
   if [ "$filter" = "all" ] || [ "$filter" = "zoxide" ]; then
     list_zoxide_or_fallback | while IFS= read -r zpath; do
       [ -n "$zpath" ] || continue
@@ -412,6 +506,9 @@ cmd_names() {
       }
     ' "$BOOKMARKS_FILE"
   fi
+  if [ "${DIR_NAVIGATOR_SSH_CONFIG:-1}" != "0" ]; then
+    ( cmd_ssh_hosts ) | awk -F '\t' 'NF >= 2 { print $2 }'
+  fi
 }
 
 cmd_prune() {
@@ -426,6 +523,9 @@ cmd_prune() {
   ' "$BOOKMARKS_FILE" >"$pruned_tmp"
   while IFS='	' read -r name path; do
     [ -n "$name" ] || continue
+    if is_remote_path "$path"; then
+      continue
+    fi
     if [ ! -d "$path" ]; then
       tsv_upsert "$name" "$path" "deleted"
       printf 'Pruned @%s (%s)\n' "$name" "$path"
@@ -477,7 +577,18 @@ cmd_resolve() {
       return 0
     fi
   fi
-  # 4. Zoxide query (multi-word tokenized) or fallback match
+  # 4. SSH config host match
+  if [ "${DIR_NAVIGATOR_SSH_CONFIG:-1}" != "0" ]; then
+    sshmatch="$( ( cmd_ssh_hosts ) | DN_Q="$query" awk -F '\t' '
+      BEGIN { q=tolower(ENVIRON["DN_Q"]) }
+      NF >= 2 && (tolower($2) == q || tolower($1) == "@" q || index(tolower($1), q) > 0) { print $2; exit }
+    ')"
+    if [ -n "$sshmatch" ]; then
+      printf '%s\n' "$sshmatch"
+      return 0
+    fi
+  fi
+  # 5. Zoxide query (multi-word tokenized) or fallback match
   if zbin="$(resolve_bin "${DIR_NAVIGATOR_ZOXIDE_BIN:-}" zoxide)"; then
     if zmatch="$("$zbin" query -- "$@" 2>/dev/null)"; then
       if [ -n "$zmatch" ]; then
@@ -580,9 +691,10 @@ cmd_usage() {
 Usage: dir-navigator <command> [args]
 
 Commands:
-  list [--bookmarks|--os|--zoxide]  List synced @ bookmarks, OS favorites, and zoxide/history
-  names                             List active @ bookmark names (for shell completion)
-  os-favorites                      List detected OS file manager favorites (Finder/KDE/GTK/Explorer)
+  list [--bookmarks|--os|--ssh|--zoxide]  List synced @ bookmarks, OS favorites, SSH hosts, and zoxide
+  names                                   List active @ bookmark & ssh names (for shell completion)
+  os-favorites                            List detected OS file manager favorites (Finder/KDE/GTK/Explorer)
+  ssh-hosts                               List concrete Host aliases from ~/.ssh/config (with Include)
   pick [query]                      Interactive picker (fzf or numbered fallback)
   resolve <query...>                Resolve exact/partial @ bookmark, OS favorite, or zoxide directory
   add [name] [dir]                  Bookmark directory (defaults: basename of PWD, PWD)
@@ -600,6 +712,7 @@ case "$subcmd" in
   list) cmd_list "$@" ;;
   names) cmd_names "$@" ;;
   os-favorites) cmd_os_favorites "$@" ;;
+  ssh-hosts) cmd_ssh_hosts "$@" ;;
   pick) cmd_pick "$@" ;;
   resolve) cmd_resolve "$@" ;;
   add) cmd_add "$@" ;;

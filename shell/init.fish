@@ -2,15 +2,43 @@
 # Author: Tim Lee <hwiorn@gmail.com>
 # URL: https://github.com/hwiorn/emacs-dir-navigator
 
-function @ --description "Jump to synced @ bookmark or zoxide directory"
+function _dir_navigator_enter_target
+    set -l target "$argv[1]"
+    test -n "$target"; or return 1
+    if string match -qr '^ssh:' -- "$target"
+        ssh (string sub -s 5 -- "$target")
+    else if string match -qr '^/(ssh|sshx|scp|rsync):' -- "$target"
+        set -l rest (string replace -r '^/[^:]+:' '' -- "$target")
+        set -l host (string replace -r ':.*$' '' -- "$rest")
+        set -l rdir (string replace -r '^[^:]*:' '' -- "$rest")
+        if test -n "$rdir" -a "$rdir" != "~" -a "$rdir" != "$rest"
+            set -l qdir (string replace -a "'" "'\\''" -- "$rdir")
+            ssh -t "$host" "cd '$qdir' && exec \${SHELL:-/bin/sh} -l"
+        else
+            ssh "$host"
+        end
+    else if string match -qr '^/docker:' -- "$target"
+        set -l rest (string replace -r '^/docker:' '' -- "$target")
+        set -l container (string replace -r ':.*$' '' -- "$rest")
+        set -l rdir (string replace -r '^[^:]*:' '' -- "$rest")
+        if test -n "$rdir"
+            set -l qdir (string replace -a "'" "'\\''" -- "$rdir")
+            docker exec -it "$container" sh -c "cd '$qdir' && exec sh"
+        else
+            docker exec -it "$container" sh
+        end
+    else
+        cd -- "$target"
+        and dir-navigator visit "$PWD"
+    end
+end
+
+function @ --description "Jump to synced @ bookmark, SSH host, or zoxide directory"
     set -l count (count $argv)
     if test $count -eq 0
         set -l target (dir-navigator pick)
         or return 1
-        if test -n "$target"
-            cd -- "$target"
-            and dir-navigator visit "$PWD"
-        end
+        _dir_navigator_enter_target "$target"
         return $status
     end
 
@@ -49,10 +77,7 @@ function @ --description "Jump to synced @ bookmark or zoxide directory"
                 set target (dir-navigator pick "$query")
                 or return 1
             end
-            if test -n "$target"
-                cd -- "$target"
-                and dir-navigator visit "$PWD"
-            end
+            _dir_navigator_enter_target "$target"
     end
 end
 
@@ -67,10 +92,7 @@ function dn --description "Emacs directory navigator (CLI or --emacs TUI)"
                 end
                 set -l target (dir-navigator tui "$start_dir")
                 or return 1
-                if test -n "$target"
-                    cd -- "$target"
-                    and dir-navigator visit "$PWD"
-                end
+                _dir_navigator_enter_target "$target"
                 return $status
             case '@'
                 @ $argv[2..-1]

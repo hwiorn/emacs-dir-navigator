@@ -68,6 +68,7 @@ export XDG_CONFIG_HOME="$SANDBOX/xdg-config"
 export DIR_NAVIGATOR_ZOXIDE_BIN="__disabled__"
 export DIR_NAVIGATOR_FZF_BIN="__disabled__"
 export DIR_NAVIGATOR_OS_FAVORITES="0"
+export DIR_NAVIGATOR_SSH_CONFIG="0"
 export PATH="$REPO_ROOT/bin:$PATH"
 
 # 1. CLI add / list / resolve / rm (tombstone)
@@ -321,6 +322,103 @@ if command -v fish >/dev/null 2>&1; then
   " 2>/dev/null | tail -n 1)"
   assert_eq "fish: @+name / @name / @-name without space changes directory" "$(cd "$DIR_WORK" && pwd -P)" "$(cd "$FISH_NO_SPACE" && pwd -P)"
   assert_not_contains "fish: @-name without space removes bookmark" "@fnospace" "$("$CLI" list --bookmarks)"
+fi
+
+# 14. SSH config & TRAMP remote bookmarks integration
+SSH_DIR="$SANDBOX/ssh"
+mkdir -p "$SSH_DIR/conf.d"
+cat >"$SSH_DIR/conf.d/db.conf" <<'EOF'
+Host staging-db
+  HostName 10.0.0.22
+EOF
+cat >"$SSH_DIR/config" <<'EOF'
+Include conf.d/*.conf
+Host * *.internal !skipme
+  ServerAliveInterval 60
+Host prod-api
+  HostName 10.0.0.10
+  User ubuntu
+EOF
+
+SSH_OUT="$(DIR_NAVIGATOR_SSH_CONFIG=1 DIR_NAVIGATOR_SSH_CONFIG_FILE="$SSH_DIR/config" "$CLI" ssh-hosts)"
+assert_contains "CLI ssh-hosts reads prod-api" "@ssh:prod-api	ssh:prod-api" "$SSH_OUT"
+assert_contains "CLI ssh-hosts follows Include conf.d/*.conf" "@ssh:staging-db	ssh:staging-db" "$SSH_OUT"
+assert_not_contains "CLI ssh-hosts excludes wildcards" "*.internal" "$SSH_OUT"
+
+LIST_SSH_ONLY="$(DIR_NAVIGATOR_SSH_CONFIG=1 DIR_NAVIGATOR_SSH_CONFIG_FILE="$SSH_DIR/config" "$CLI" list --ssh)"
+assert_contains "CLI list --ssh includes ssh hosts" "@ssh:prod-api	ssh:prod-api" "$LIST_SSH_ONLY"
+assert_not_contains "CLI list --ssh excludes local bookmarks" "@docs	$DIR_DOCS" "$LIST_SSH_ONLY"
+
+# TRAMP remote bookmark in bookmarks.tsv is preserved by prune
+printf 'prod-logs\t/ssh:prod-api:/var/log\t9999999999\tactive\n' >>"$XDG_DATA_HOME/dir-navigator/bookmarks.tsv"
+"$CLI" prune >/dev/null
+assert_contains "CLI prune preserves TRAMP remote bookmarks" "@prod-logs	/ssh:prod-api:/var/log" "$("$CLI" list --bookmarks)"
+
+# Mock ssh binary to test zsh/bash/fish remote jump execution
+MOCKBIN="$SANDBOX/mockbin"
+mkdir -p "$MOCKBIN"
+cat >"$MOCKBIN/ssh" <<'EOF'
+#!/bin/sh
+printf 'MOCK_SSH:%s\n' "$*"
+EOF
+chmod +x "$MOCKBIN/ssh"
+
+if command -v zsh >/dev/null 2>&1; then
+  ZSH_SSH_HOST="$(zsh -fc "
+    export XDG_DATA_HOME='$XDG_DATA_HOME'
+    export DIR_NAVIGATOR_ZOXIDE_BIN='__disabled__'
+    export DIR_NAVIGATOR_FZF_BIN='__disabled__'
+    export DIR_NAVIGATOR_OS_FAVORITES='0'
+    export DIR_NAVIGATOR_SSH_CONFIG='1'
+    export DIR_NAVIGATOR_SSH_CONFIG_FILE='$SSH_DIR/config'
+    export PATH='$MOCKBIN:$REPO_ROOT/bin':\$PATH
+    source '$REPO_ROOT/shell/init.zsh'
+    @ ssh:prod-api
+  ")"
+  assert_eq "zsh: @ ssh:prod-api runs ssh prod-api" "MOCK_SSH:prod-api" "$ZSH_SSH_HOST"
+
+  ZSH_TRAMP="$(zsh -fc "
+    export XDG_DATA_HOME='$XDG_DATA_HOME'
+    export DIR_NAVIGATOR_ZOXIDE_BIN='__disabled__'
+    export DIR_NAVIGATOR_FZF_BIN='__disabled__'
+    export DIR_NAVIGATOR_OS_FAVORITES='0'
+    export DIR_NAVIGATOR_SSH_CONFIG='1'
+    export DIR_NAVIGATOR_SSH_CONFIG_FILE='$SSH_DIR/config'
+    export PATH='$MOCKBIN:$REPO_ROOT/bin':\$PATH
+    source '$REPO_ROOT/shell/init.zsh'
+    @ prod-logs
+  ")"
+  assert_contains "zsh: @ <tramp-bookmark> runs ssh -t host cd dir" "MOCK_SSH:-t prod-api cd '/var/log'" "$ZSH_TRAMP"
+fi
+
+if command -v bash >/dev/null 2>&1; then
+  BASH_SSH_HOST="$(bash -c "
+    export XDG_DATA_HOME='$XDG_DATA_HOME'
+    export DIR_NAVIGATOR_ZOXIDE_BIN='__disabled__'
+    export DIR_NAVIGATOR_FZF_BIN='__disabled__'
+    export DIR_NAVIGATOR_OS_FAVORITES='0'
+    export DIR_NAVIGATOR_SSH_CONFIG='1'
+    export DIR_NAVIGATOR_SSH_CONFIG_FILE='$SSH_DIR/config'
+    export PATH='$MOCKBIN:$REPO_ROOT/bin':\$PATH
+    source '$REPO_ROOT/shell/init.bash'
+    @ ssh:prod-api
+  ")"
+  assert_eq "bash: @ ssh:prod-api runs ssh prod-api" "MOCK_SSH:prod-api" "$BASH_SSH_HOST"
+fi
+
+if command -v fish >/dev/null 2>&1; then
+  FISH_SSH_HOST="$(fish -c "
+    set -gx XDG_DATA_HOME '$XDG_DATA_HOME'
+    set -gx DIR_NAVIGATOR_ZOXIDE_BIN '__disabled__'
+    set -gx DIR_NAVIGATOR_FZF_BIN '__disabled__'
+    set -gx DIR_NAVIGATOR_OS_FAVORITES '0'
+    set -gx DIR_NAVIGATOR_SSH_CONFIG '1'
+    set -gx DIR_NAVIGATOR_SSH_CONFIG_FILE '$SSH_DIR/config'
+    set -gx PATH '$MOCKBIN' '$REPO_ROOT/bin' \$PATH
+    source '$REPO_ROOT/shell/init.fish'
+    @ ssh:prod-api
+  ")"
+  assert_eq "fish: @ ssh:prod-api runs ssh prod-api" "MOCK_SSH:prod-api" "$FISH_SSH_HOST"
 fi
 
 printf "\nSummary: %d passed, %d failed\n" "$PASS" "$FAIL"

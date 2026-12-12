@@ -23,6 +23,7 @@
 (require 'dir-navigator-sync)
 (require 'dir-navigator-zoxide)
 (require 'dir-navigator-os)
+(require 'dir-navigator-remote)
 (require 'dir-navigator-ui)
 
 (declare-function eshell/cd "em-dirs" (&rest args))
@@ -59,6 +60,15 @@
           (unless (gethash path seen)
             (puthash path t seen)
             (push (list :source 'os-favorite :name name :label label :path path :score nil)
+                  result)))))
+    (when dir-navigator-auto-import-ssh-config
+      (dolist (h (dir-navigator-remote-cached-ssh-hosts))
+        (let* ((alias (plist-get h :alias))
+               (path (plist-get h :path))
+               (label (format "%sssh:%s" dir-navigator-bookmark-prefix alias)))
+          (unless (gethash path seen)
+            (puthash path t seen)
+            (push (list :source 'ssh :name alias :label label :path path :score nil)
                   result)))))
     (dolist (zx (dir-navigator-zoxide-list))
       (let ((path (plist-get zx :path)))
@@ -128,9 +138,12 @@ If QUERY is provided and resolves uniquely, jump immediately."
                      (or (dir-navigator--resolve-query query candidates)
                          (dir-navigator--prompt-candidate query))
                    (dir-navigator--prompt-candidate))))
-    (unless (and target (file-directory-p target))
+    (unless (and target
+                 (or (dir-navigator-sync-remote-path-p target)
+                     (file-directory-p target)))
       (user-error "Directory not found: %s" (or target query "")))
-    (dir-navigator-zoxide-add target)
+    (unless (dir-navigator-sync-remote-path-p target)
+      (dir-navigator-zoxide-add target))
     (dired target)))
 
 ;;;###autoload
@@ -235,9 +248,12 @@ Usage:
                          (or (dir-navigator--resolve-query query candidates)
                              (dir-navigator--prompt-candidate query))
                        (dir-navigator--prompt-candidate))))
-        (unless (and target (file-directory-p target))
+        (unless (and target
+                     (or (dir-navigator-sync-remote-path-p target)
+                         (file-directory-p target)))
           (user-error "Directory not found: %s" (or target query "")))
-        (dir-navigator-zoxide-add target)
+        (unless (dir-navigator-sync-remote-path-p target)
+          (dir-navigator-zoxide-add target))
         (eshell/cd target))))))
 
 ;;;###autoload
@@ -256,7 +272,9 @@ Usage:
   "Record visited Dired directory into `zoxide' / fallback history."
   (when (and dir-navigator-auto-record-dired (bound-and-true-p dired-directory))
     (let ((dir (dired-current-directory)))
-      (when (and (stringp dir) (file-directory-p dir))
+      (when (and (stringp dir)
+                 (not (dir-navigator-sync-remote-path-p dir))
+                 (file-directory-p dir))
         (dir-navigator-zoxide-add dir)))))
 
 (defvar dir-navigator--prev-dired-at-binding nil

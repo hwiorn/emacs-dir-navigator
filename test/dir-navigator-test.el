@@ -21,6 +21,7 @@
 (require 'dir-navigator-sync)
 (require 'dir-navigator-zoxide)
 (require 'dir-navigator-os)
+(require 'dir-navigator-remote)
 (require 'dir-navigator-ui)
 (require 'dir-navigator)
 
@@ -38,7 +39,8 @@
           (bookmark-alist nil)
           (bookmark-save-flag nil)
           (dir-navigator-zoxide-executable nil)
-          (dir-navigator-auto-import-os-favorites nil))
+          (dir-navigator-auto-import-os-favorites nil)
+          (dir-navigator-auto-import-ssh-config nil))
      (make-directory dir-a t)
      (make-directory dir-b t)
      (make-directory dir-c t)
@@ -475,6 +477,76 @@
     (should-error (dir-navigator-add-bookmark dir-a "@") :type 'user-error)
     (should-error (dir-navigator-remove-bookmark) :type 'user-error)
     (should (null (dir-navigator-sync-read-tsv)))))
+
+;;; --- Remote / SSH Config & TRAMP Bookmark Tests ---
+
+(ert-deftest dir-navigator-test-ssh-config-parsing-and-include ()
+  (dir-navigator-test--with-sandbox
+    (let* ((ssh-dir (expand-file-name ".ssh" sandbox))
+           (conf-dir (expand-file-name "conf.d" ssh-dir))
+           (main-cfg (expand-file-name "config" ssh-dir))
+           (sub-cfg (expand-file-name "extra.conf" conf-dir)))
+      (make-directory conf-dir t)
+      (with-temp-file sub-cfg
+        (insert "Host staging-db\n  HostName 10.0.0.22\n  User deploy\n"))
+      (with-temp-file main-cfg
+        (insert (concat
+                 "# Comment line\n"
+                 "Include conf.d/*.conf\n"
+                 "Host * *.internal !bastion\n"
+                 "  ServerAliveInterval 60\n"
+                 "Host prod-api prod-web\n"
+                 "  HostName 10.0.0.10\n"
+                 "  User ubuntu\n")))
+      (let* ((hosts (dir-navigator-remote-ssh-hosts main-cfg))
+             (aliases (mapcar (lambda (h) (plist-get h :alias)) hosts))
+             (prod (cl-find-if (lambda (h) (equal (plist-get h :alias) "prod-api")) hosts)))
+        (should (member "staging-db" aliases))
+        (should (member "prod-api" aliases))
+        (should (member "prod-web" aliases))
+        (should-not (member "*" aliases))
+        (should-not (member "*.internal" aliases))
+        (should-not (member "!bastion" aliases))
+        (should (equal (plist-get prod :path) "/ssh:prod-api:"))
+        (should (equal (plist-get prod :hostname) "10.0.0.10"))
+        (should (equal (plist-get prod :user) "ubuntu"))))))
+
+(ert-deftest dir-navigator-test-tramp-remote-bookmark-sync-and-no-prune ()
+  (dir-navigator-test--with-sandbox
+    (setq bookmark-alist
+          (list (cons "prod-logs" (list (cons 'filename "/ssh:prod-api:/var/log/nginx/")))))
+    ;; Ensure sync does not crash or require live network, and preserves TRAMP path
+    (let* ((active (dir-navigator-sync-active-bookmarks))
+           (entry (dir-navigator-sync-find-entry "prod-logs" active)))
+      (should entry)
+      (should (equal (plist-get entry :path) "/ssh:prod-api:/var/log/nginx"))
+      ;; Local prune must NEVER delete remote TRAMP bookmarks
+      (should (null (dir-navigator-sync-prune 2000)))
+      (should (dir-navigator-sync-find-entry "prod-logs" (dir-navigator-sync-active-bookmarks))))))
+
+(ert-deftest dir-navigator-test-candidates-and-jump-ssh-remote ()
+  (dir-navigator-test--with-sandbox
+    (let* ((ssh-dir (expand-file-name ".ssh" sandbox))
+           (main-cfg (expand-file-name "config" ssh-dir))
+           (dir-navigator-auto-import-ssh-config t)
+           (dir-navigator-ssh-config-file main-cfg)
+           (opened nil)
+           (eshell-cd-target nil))
+      (make-directory ssh-dir t)
+      (with-temp-file main-cfg
+        (insert "Host mybox\n  HostName 192.168.1.50\n"))
+      (dir-navigator-remote-clear-cache)
+      (let* ((cands (dir-navigator-candidates))
+             (ssh-cand (cl-find-if (lambda (c) (eq (plist-get c :source) 'ssh)) cands)))
+        (should ssh-cand)
+        (should (equal (plist-get ssh-cand :label) "@ssh:mybox"))
+        (should (equal (plist-get ssh-cand :path) "/ssh:mybox:"))
+        (cl-letf (((symbol-function 'dired) (lambda (d &rest _) (setq opened d)))
+                  ((symbol-function 'eshell/cd) (lambda (d) (setq eshell-cd-target d))))
+          (dir-navigator-jump "ssh:mybox")
+          (should (equal opened "/ssh:mybox:"))
+          (eshell/@ "ssh:mybox")
+          (should (equal eshell-cd-target "/ssh:mybox:")))))))
 
 (provide 'dir-navigator-test)
 ;;; dir-navigator-test.el ends here

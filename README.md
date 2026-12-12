@@ -30,6 +30,11 @@ Interactive directory navigator for **Emacs (Dired, Eshell, Evil & default keyma
   - **GNOME / GTK (Nautilus, Thunar, Nemo, Caja)**: parses `~/.config/gtk-3.0/bookmarks`.
   - **Windows Explorer (Native & WSL)**: queries Quick Access via PowerShell `Shell.Application` and converts Windows paths to `/mnt/<drive>/...` under WSL.
   - Appears automatically in `@` jump candidates (`@finder:...`, `@kde:...`, `@gtk:...`, `@explorer:...`) and in the `[OS Favorites]` section of `dir-navigator-mode`. Toggle with `dir-navigator-auto-import-os-favorites` (Emacs) or `DIR_NAVIGATOR_OS_FAVORITES=0` (CLI).
+- **Remote SSH Config & Emacs TRAMP Bookmarks**
+  - Parses `~/.ssh/config` (including recursive `Include` directives, skipping wildcards `*`/`?`/`!`) and surfaces concrete hosts as `@ssh:<host>` candidates.
+  - Syncs Emacs TRAMP remote directory bookmarks (e.g., `/ssh:prod:/var/log/`, `/docker:web:/app/`) without triggering live network probes or being falsely pruned by `prune`.
+  - In **Emacs**, selecting `@ssh:<host>` or a remote `@` bookmark opens it directly in TRAMP Dired/Eshell.
+  - In **shells (`zsh`/`bash`/`fish`)**, selecting `@ssh:<host>` runs `ssh <host>`, and selecting a synced TRAMP bookmark (`/ssh:host:/dir`) runs `ssh -t <host> "cd '/dir' && exec $SHELL -l"`! Toggle with `dir-navigator-auto-import-ssh-config` (Emacs) or `DIR_NAVIGATOR_SSH_CONFIG=0` (CLI).
 - **Non-Colliding `@` Interactive Shell UX (`zsh`, `bash`, `fish`)**
   - `@` (interactive picker via `fzf` or numbered fallback), `@ <query>` (instant jump), `@ + [name]` (bookmark `PWD`), `@ - <name>` (remove bookmark).
   - `ecd --emacs` / `ecd -e` launches the Emacs terminal UI (`emacs -nw`) to browse and `cd` your parent shell.
@@ -99,7 +104,8 @@ source "$HOME/.local/share/emacs-dir-navigator/shell/init.fish"
 | `dn` / `ecd` / `ecd @` | Same as `@` (`dn` avoids conflicts if you already alias `ecd`) |
 | `dn --emacs` / `ecd --emacs` | Open Emacs TUI (`emacsclient -t` / `emacs -nw`) to browse and `cd` |
 | `dir-navigator os-favorites` | Inspect auto-detected Finder/KDE/GTK/Explorer favorites |
-| `dir-navigator list [--bookmarks\|--os\|--zoxide]` | Filter candidates by source |
+| `dir-navigator ssh-hosts` | Inspect concrete `Host` aliases parsed from `~/.ssh/config` |
+| `dir-navigator list [--bookmarks\|--os\|--ssh\|--zoxide]` | Filter candidates by source |
 | `dir-navigator prune` | Remove stale `@` bookmarks pointing to deleted directories |
 | `@ <Tab>` / `dn <Tab>` | Tab-complete active `@` bookmark names (`zsh`/`bash`/`fish`) |
 | `Alt+@` | Insert selected directory path at cursor |
@@ -122,6 +128,7 @@ source "$HOME/.local/share/emacs-dir-navigator/shell/init.fish"
 - [dir-navigator-sync.el](dir-navigator-sync.el) — 4-column TSV ↔ `bookmark.el` LWW + tombstone sync
 - [dir-navigator-zoxide.el](dir-navigator-zoxide.el) — `zoxide` integration & fallback history
 - [dir-navigator-os.el](dir-navigator-os.el) — Read-only OS file manager favorites (Finder, KDE, GTK, Windows Explorer)
+- [dir-navigator-remote.el](dir-navigator-remote.el) — SSH config (`Include` recursive) & TRAMP remote access
 - [dir-navigator-ui.el](dir-navigator-ui.el) — `dir-navigator-mode` buffer UI (Emacs & Evil keymaps)
 - [bin/dir-navigator](bin/dir-navigator) — POSIX CLI (`list`, `pick`, `resolve`, `add`, `rm`, `visit`, `tui`)
 - [shell/init.zsh](shell/init.zsh), [shell/init.bash](shell/init.bash), [shell/init.fish](shell/init.fish) — Shell wrappers & `Alt+@` widgets

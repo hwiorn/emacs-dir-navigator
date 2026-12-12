@@ -18,6 +18,7 @@
 (require 'dir-navigator-sync)
 (require 'dir-navigator-zoxide)
 (require 'dir-navigator-os)
+(require 'dir-navigator-remote)
 
 (declare-function dir-navigator-jump "dir-navigator" (&optional query))
 (declare-function dir-navigator--prompt-candidate "dir-navigator" (&optional initial-input))
@@ -117,7 +118,8 @@
 When called interactively or with CLEAR-CACHE, clears OS favorites cache."
   (interactive (list t))
   (when clear-cache
-    (dir-navigator-os-clear-cache))
+    (dir-navigator-os-clear-cache)
+    (dir-navigator-remote-clear-cache))
   (let* ((dir (dir-navigator-sync-normalize-path
                (or dir-navigator-ui--current-dir default-directory)))
          (parent (dir-navigator-sync-normalize-path
@@ -175,6 +177,23 @@ When called interactively or with CLEAR-CACHE, clears OS favorites cache."
              (plist-get fav :path)
              nil
              (symbol-name (plist-get fav :provider)))))))
+    (when dir-navigator-auto-import-ssh-config
+      (let ((hosts (dir-navigator-remote-cached-ssh-hosts)))
+        (when hosts
+          (insert "\n[Remote / SSH]\n")
+          (dolist (h hosts)
+            (let* ((alias (plist-get h :alias))
+                   (host (plist-get h :hostname))
+                   (user (plist-get h :user))
+                   (meta (cond
+                          ((and user host) (format "%s@%s" user host))
+                          (host host)
+                          (t "ssh"))))
+              (dir-navigator-ui--insert-entry
+               (format "%sssh:%s" dir-navigator-bookmark-prefix alias)
+               (plist-get h :path)
+               nil
+               meta))))))
     (goto-char (point-min))
     (dir-navigator-ui-next)))
 
@@ -233,13 +252,17 @@ When called interactively or with CLEAR-CACHE, clears OS favorites cache."
   (let ((path (dir-navigator-ui--line-path)))
     (unless path
       (user-error "No directory on current line"))
-    (dir-navigator-zoxide-add path)
-    (if (string= path dir-navigator-ui--current-dir)
+    (if (dir-navigator-sync-remote-path-p path)
         (if dir-navigator-ui--tui-output-file
             (dir-navigator-ui--tui-finish path)
           (dired path))
-      (setq dir-navigator-ui--current-dir path)
-      (dir-navigator-ui-refresh))))
+      (dir-navigator-zoxide-add path)
+      (if (string= path dir-navigator-ui--current-dir)
+          (if dir-navigator-ui--tui-output-file
+              (dir-navigator-ui--tui-finish path)
+            (dired path))
+        (setq dir-navigator-ui--current-dir path)
+        (dir-navigator-ui-refresh)))))
 
 (defun dir-navigator-ui-confirm ()
   "Confirm the selected (or current) directory for TUI cd or Dired."

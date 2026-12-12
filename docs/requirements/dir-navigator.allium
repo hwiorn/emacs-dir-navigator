@@ -15,10 +15,34 @@ entity ZoxideEntry {
 }
 
 entity Candidate {
-  source: Enum(bookmark, os-favorite, zoxide, fallback)
-  label: String         -- '@name' for bookmark, '@os:name' or label for OS favorite, path for zoxide
-  path: Path
+  source: Enum(bookmark, os-favorite, ssh, zoxide, fallback)
+  label: String         -- '@name' for bookmark, '@os:name', '@ssh:host', or path for zoxide
+  path: Path            -- local path or TRAMP remote path (/ssh:host:/dir)
   score: Float?
+}
+
+entity RemoteHost {
+  alias: String         -- Host alias from ~/.ssh/config (wildcards excluded)
+  hostname: String?     -- Optional HostName override
+  user: String?         -- Optional User override
+  tramp_path: String    -- "/ssh:<alias>:"
+}
+
+invariant remote_and_ssh_integration {
+  -- SSH config (~/.ssh/config + recursive Include directives):
+  --   Parses concrete Host aliases (excluding *, ?, and !negated patterns).
+  --   Emits '@ssh:<alias>' candidates targeting '/ssh:<alias>:' (Emacs TRAMP)
+  --   and 'ssh:<alias>' (Shell CLI -> executes 'ssh <alias>').
+  -- Emacs TRAMP remote bookmarks in bookmark.el (e.g. '/ssh:host:/path/'):
+  --   Detected syntactically without triggering live network file-directory-p probes.
+  --   Synced bidirectionally via bookmarks.tsv without corrupting TRAMP prefixes.
+  --   Never pruned by local directory existence checks (prune skips remote paths).
+  --   Never passed to local 'zoxide add'.
+  -- Shell wrappers (zsh, bash, fish):
+  --   On 'ssh:<host>' -> runs 'ssh <host>'.
+  --   On TRAMP '/ssh:<host>:<dir>' (or /sshx:, /scp:) -> runs 'ssh -t <host> "cd <dir> && exec ${SHELL:-/bin/sh} -l"'.
+  --   Can be toggled via `dir-navigator-auto-import-ssh-config` (Emacs) and
+  --   `DIR_NAVIGATOR_SSH_CONFIG=0` (CLI).
 }
 
 entity OSFavorite {

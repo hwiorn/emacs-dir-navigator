@@ -2,6 +2,41 @@
 # Author: Tim Lee <hwiorn@gmail.com>
 # URL: https://github.com/hwiorn/emacs-dir-navigator
 
+_dir_navigator_enter_target() {
+  local target="$1"
+  [ -n "$target" ] || return 1
+  case "$target" in
+    ssh:*)
+      ssh "${target#ssh:}"
+      ;;
+    /ssh:*|/sshx:*|/scp:*|/rsync:*)
+      local rest="${target#*:}"
+      local host="${rest%%:*}"
+      local rdir="${rest#*:}"
+      if [ -n "$rdir" ] && [ "$rdir" != "~" ] && [ "$rdir" != "$rest" ]; then
+        local qdir="${rdir//\'/\'\\\'\'}"
+        ssh -t "$host" "cd '$qdir' && exec \${SHELL:-/bin/sh} -l"
+      else
+        ssh "$host"
+      fi
+      ;;
+    /docker:*:*)
+      local rest="${target#/docker:}"
+      local container="${rest%%:*}"
+      local rdir="${rest#*:}"
+      if [ -n "$rdir" ]; then
+        local qdir="${rdir//\'/\'\\\'\'}"
+        docker exec -it "$container" sh -c "cd '$qdir' && exec sh"
+      else
+        docker exec -it "$container" sh
+      fi
+      ;;
+    *)
+      cd -- "$target" && dir-navigator visit "$PWD"
+      ;;
+  esac
+}
+
 function @ {
   case "${1:-}" in
     +)
@@ -33,12 +68,12 @@ function @ {
     "")
       local target
       target="$(dir-navigator pick)" || return 1
-      [ -n "$target" ] && cd -- "$target" && dir-navigator visit "$PWD"
+      _dir_navigator_enter_target "$target"
       ;;
     *)
       local target
       target="$(dir-navigator resolve "$@" 2>/dev/null || dir-navigator pick "$*")" || return 1
-      [ -n "$target" ] && cd -- "$target" && dir-navigator visit "$PWD"
+      _dir_navigator_enter_target "$target"
       ;;
   esac
 }
@@ -49,7 +84,7 @@ function dn {
       shift
       local target
       target="$(dir-navigator tui "${1:-$PWD}")" || return 1
-      [ -n "$target" ] && cd -- "$target" && dir-navigator visit "$PWD"
+      _dir_navigator_enter_target "$target"
       ;;
     @)
       shift

@@ -41,12 +41,23 @@
   :type 'string
   :group 'dir-navigator)
 
+(defun dir-navigator-sync-remote-path-p (path)
+  "Return non-nil if PATH is a TRAMP remote path (syntactic, no network I/O)."
+  (and (stringp path)
+       (or (string-match-p "\\`/[a-zA-Z0-9_-]+:[^:]*:" path)
+           (string-prefix-p "ssh:" path))))
+
 (defun dir-navigator-sync-normalize-path (path)
-  "Normalize directory PATH by expanding and stripping trailing slash (except `/')."
-  (let ((expanded (expand-file-name path)))
-    (if (string= expanded "/")
-        "/"
-      (directory-file-name expanded))))
+  "Normalize directory PATH, preserving TRAMP remote paths without local I/O."
+  (if (dir-navigator-sync-remote-path-p path)
+      (if (and (string-suffix-p "/" path)
+               (not (string-suffix-p ":/" path)))
+          (substring path 0 -1)
+        path)
+    (let ((expanded (expand-file-name path)))
+      (if (string= expanded "/")
+          "/"
+        (directory-file-name expanded)))))
 
 (defun dir-navigator-sync-normalize-name (name)
   "Sanitize control chars and strip leading `@' prefix from bookmark NAME."
@@ -148,11 +159,16 @@ Non-directory (regular file) bookmarks are excluded."
         (when (and (stringp raw-name)
                    (stringp filename)
                    (not (string-empty-p filename)))
-          (let ((expanded (expand-file-name filename)))
-            (when (or (file-directory-p expanded)
-                      (string-suffix-p "/" filename))
-              (push (dir-navigator-sync-make-entry raw-name expanded 0 'active)
-                    entries))))))
+          (if (dir-navigator-sync-remote-path-p filename)
+              (when (or (string-suffix-p "/" filename)
+                        (string-suffix-p ":" filename))
+                (push (dir-navigator-sync-make-entry raw-name filename 0 'active)
+                      entries))
+            (let ((expanded (expand-file-name filename)))
+              (when (or (file-directory-p expanded)
+                        (string-suffix-p "/" filename))
+                (push (dir-navigator-sync-make-entry raw-name expanded 0 'active)
+                      entries)))))))
     (nreverse entries)))
 
 (defun dir-navigator-sync--apply-to-bookmark-alist (entries)
@@ -238,7 +254,8 @@ Returns a list of pruned bookmark names."
     (dolist (entry active)
       (let ((name (plist-get entry :name))
             (path (plist-get entry :path)))
-        (unless (file-directory-p path)
+        (unless (or (dir-navigator-sync-remote-path-p path)
+                    (file-directory-p path))
           (dir-navigator-sync-remove name ts)
           (push name pruned))))
     (nreverse pruned)))
@@ -269,10 +286,17 @@ Returns a list of pruned bookmark names."
            (filename (and bm (bookmark-get-filename bm))))
       (when (and (stringp filename)
                  (not (string-empty-p filename))
-                 (or (file-directory-p (expand-file-name filename))
-                     (string-suffix-p "/" filename)))
+                 (if (dir-navigator-sync-remote-path-p filename)
+                     (or (string-suffix-p "/" filename)
+                         (string-suffix-p ":" filename))
+                   (or (file-directory-p (expand-file-name filename))
+                       (string-suffix-p "/" filename))))
         (let ((dir-navigator-sync--in-sync t))
-          (dir-navigator-sync-add name (expand-file-name filename)))))))
+          (dir-navigator-sync-add
+           name
+           (if (dir-navigator-sync-remote-path-p filename)
+               filename
+             (expand-file-name filename))))))))
 
 (provide 'dir-navigator-sync)
 ;;; dir-navigator-sync.el ends here
