@@ -148,9 +148,14 @@
       (maphash (lambda (_k v) (push v result)) table)
       (sort result (lambda (a b) (string< (plist-get a :name) (plist-get b :name)))))))
 
+(defun dir-navigator-sync--no-file-p (filename)
+  "Return non-nil if FILENAME is a Bookmark+ virtual no-file placeholder."
+  (and (stringp filename)
+       (string-match-p "\\`[ \t]*-[ \t]*no file[ \t]*-\\'" filename)))
+
 (defun dir-navigator-sync--emacs-dir-bookmarks ()
   "Extract directory bookmarks from `bookmark-alist' as entry plists.
-Non-directory (regular file) bookmarks are excluded."
+Non-directory (regular file) and Bookmark+ virtual no-file entries are excluded."
   (bookmark-maybe-load-default-file)
   (let ((entries nil))
     (dolist (bm bookmark-alist)
@@ -158,7 +163,8 @@ Non-directory (regular file) bookmarks are excluded."
              (filename (bookmark-get-filename bm)))
         (when (and (stringp raw-name)
                    (stringp filename)
-                   (not (string-empty-p filename)))
+                   (not (string-empty-p filename))
+                   (not (dir-navigator-sync--no-file-p filename)))
           (if (dir-navigator-sync-remote-path-p filename)
               (when (or (string-suffix-p "/" filename)
                         (string-suffix-p ":" filename))
@@ -193,12 +199,17 @@ Non-directory (regular file) bookmarks are excluded."
                        (equal (dir-navigator-sync-normalize-path
                                (or (bookmark-get-filename existing-plain) ""))
                               (plist-get entry :path)))
-            (let ((record (list (cons 'filename path)
-                                (cons 'front-context-string "")
-                                (cons 'rear-context-string "")
-                                (cons 'position 1))))
-              (unless (and existing-prefixed
-                           (equal (bookmark-get-filename existing-prefixed) path))
+            (unless (and existing-prefixed
+                         (equal (bookmark-get-filename existing-prefixed) path))
+              (let ((record
+                     (if (and existing-prefixed (listp (cdr existing-prefixed)))
+                         (cons (cons 'filename path)
+                               (assq-delete-all
+                                'filename (copy-alist (cdr existing-prefixed))))
+                       (list (cons 'filename path)
+                             (cons 'front-context-string "")
+                             (cons 'rear-context-string "")
+                             (cons 'position 1)))))
                 (setq bookmark-alist
                       (cons (cons prefixed record)
                             (assoc-delete-all prefixed bookmark-alist)))
@@ -278,14 +289,15 @@ Returns a list of pruned bookmark names."
         (let ((dir-navigator-sync--in-sync t))
           (dir-navigator-sync-remove norm))))))
 
-(defun dir-navigator-sync--on-bookmark-set (_prompt name &rest _)
-  "Advice for `bookmark-set-internal': sync newly saved directory bookmarks."
+(defun dir-navigator-sync--sync-named-bookmark (name)
+  "Sync directory bookmark NAME from `bookmark-alist' into TSV."
   (when (and (not dir-navigator-sync--in-sync)
              (stringp name))
     (let* ((bm (assoc name bookmark-alist))
            (filename (and bm (bookmark-get-filename bm))))
       (when (and (stringp filename)
                  (not (string-empty-p filename))
+                 (not (dir-navigator-sync--no-file-p filename))
                  (if (dir-navigator-sync-remote-path-p filename)
                      (or (string-suffix-p "/" filename)
                          (string-suffix-p ":" filename))
@@ -297,6 +309,14 @@ Returns a list of pruned bookmark names."
            (if (dir-navigator-sync-remote-path-p filename)
                filename
              (expand-file-name filename))))))))
+
+(defun dir-navigator-sync--on-bookmark-set (_prompt name &rest _)
+  "Advice for `bookmark-set-internal': sync newly saved directory bookmarks."
+  (dir-navigator-sync--sync-named-bookmark name))
+
+(defun dir-navigator-sync--on-bookmark-store (name &rest _)
+  "Advice for `bookmark-store' (standard & Bookmark+): sync directory bookmarks."
+  (dir-navigator-sync--sync-named-bookmark name))
 
 (provide 'dir-navigator-sync)
 ;;; dir-navigator-sync.el ends here

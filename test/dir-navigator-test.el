@@ -548,5 +548,32 @@
           (eshell/@ "ssh:mybox")
           (should (equal eshell-cd-target "/ssh:mybox:")))))))
 
+;;; --- Bookmark+ Compatibility Tests ---
+
+(ert-deftest dir-navigator-test-bookmark-plus-metadata-preserved-and-no-file-ignored ()
+  (dir-navigator-test--with-sandbox
+    ;; Existing Bookmark+ record with tags, annotation, visits + a virtual no-file bookmark
+    (setq bookmark-alist
+          (list (cons "@bmkp-proj"
+                      (list (cons 'filename (file-name-as-directory dir-a))
+                            (cons 'tags '("work" "emacs"))
+                            (cons 'annotation "important dir")
+                            (cons 'visits 12)))
+                (cons "bmkp-virtual"
+                      (list (cons 'filename "   - no file -")
+                            (cons 'tags '("virtual"))))))
+    ;; Update @bmkp-proj path from shell/sync -> must preserve tags, annotation, visits!
+    (dir-navigator-sync-add "bmkp-proj" dir-b 2000)
+    (let* ((bm (assoc "@bmkp-proj" bookmark-alist))
+           (rec (cdr bm)))
+      (should bm)
+      (should (equal (cdr (assq 'filename rec)) (file-name-as-directory dir-b)))
+      (should (equal (cdr (assq 'tags rec)) '("work" "emacs")))
+      (should (equal (cdr (assq 'annotation rec)) "important dir"))
+      (should (equal (cdr (assq 'visits rec)) 12)))
+    ;; Virtual Bookmark+ "   - no file -" entry must never be imported
+    (let ((active (dir-navigator-sync-active-bookmarks)))
+      (should-not (dir-navigator-sync-find-entry "bmkp-virtual" active)))))
+
 (provide 'dir-navigator-test)
 ;;; dir-navigator-test.el ends here

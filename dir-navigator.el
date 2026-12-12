@@ -317,11 +317,13 @@ Usage:
         (add-hook 'dired-after-readin-hook #'dir-navigator--on-dired-readin)
         (advice-add 'bookmark-delete :after #'dir-navigator-sync--on-bookmark-delete)
         (advice-add 'bookmark-set-internal :after #'dir-navigator-sync--on-bookmark-set)
+        (advice-add 'bookmark-store :after #'dir-navigator-sync--on-bookmark-store)
         (dir-navigator-sync-all))
     (dir-navigator--teardown-dired-key)
     (remove-hook 'dired-after-readin-hook #'dir-navigator--on-dired-readin)
     (advice-remove 'bookmark-delete #'dir-navigator-sync--on-bookmark-delete)
-    (advice-remove 'bookmark-set-internal #'dir-navigator-sync--on-bookmark-set)))
+    (advice-remove 'bookmark-set-internal #'dir-navigator-sync--on-bookmark-set)
+    (advice-remove 'bookmark-store #'dir-navigator-sync--on-bookmark-store)))
 
 (provide 'dir-navigator)
 ;;; dir-navigator.el ends here
